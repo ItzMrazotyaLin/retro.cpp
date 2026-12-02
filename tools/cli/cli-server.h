@@ -1,5 +1,6 @@
 #pragma once
 
+#include <system_error>
 #include <thread>
 
 #include "http.h"
@@ -26,7 +27,10 @@ struct cli_server {
             llama_server_terminate();
         }
         if (th.joinable()) {
-            th.join();
+            try {
+                th.join();
+            } catch (const std::system_error &) {
+            }
         }
     }
 

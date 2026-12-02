@@ -6,6 +6,7 @@
 #include "retro-tui.h"
 
 #include <signal.h>
+#include <stdlib.h>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -13,27 +14,38 @@
 #   define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+#if defined(_WIN32)
+static void reset_win32_console_color() {
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h != INVALID_HANDLE_VALUE && h != nullptr) {
+        CONSOLE_SCREEN_BUFFER_INFO csbi{};
+        if (GetConsoleScreenBufferInfo(h, &csbi)) {
+            SetConsoleTextAttribute(h, (csbi.wAttributes & 0xF0) | FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
+        }
+    }
+}
 #endif
 
 #if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (_WIN32)
 static void signal_handler(int) {
     if (cli_context::interrupted().load()) {
-        // second Ctrl+C - exit immediately
-        // make sure to clear colors before exiting (not using LOG or console.cpp here to avoid deadlock)
+        // second Ctrl+C - exit immediately without running static destructors across active threads
 #if defined(_WIN32)
-        HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (h != INVALID_HANDLE_VALUE && h != nullptr) {
-            CONSOLE_SCREEN_BUFFER_INFO csbi{};
-            if (GetConsoleScreenBufferInfo(h, &csbi)) {
-                SetConsoleTextAttribute(h, (csbi.wAttributes & 0xF0) | FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
-            }
-        }
+        reset_win32_console_color();
         fprintf(stdout, "\n");
+        fflush(stdout);
+        fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 130);
 #else
         fprintf(stdout, "\033[0m\n");
-#endif
         fflush(stdout);
-        std::exit(130);
+        fflush(stderr);
+        _exit(130);
+#endif
     }
     cli_context::interrupted().store(true);
 }
@@ -44,6 +56,30 @@ int llama_cli(int argc, char ** argv);
 
 int llama_cli(int argc, char ** argv) {
     retro_tui::init_console();
+
+#if defined(_WIN32)
+    auto console_ctrl_handler = +[](DWORD ctrl_type) -> BOOL {
+        if (ctrl_type == CTRL_C_EVENT) {
+            signal_handler(SIGINT);
+            return TRUE;
+        }
+        if (ctrl_type == CTRL_BREAK_EVENT ||
+            ctrl_type == CTRL_CLOSE_EVENT ||
+            ctrl_type == CTRL_LOGOFF_EVENT ||
+            ctrl_type == CTRL_SHUTDOWN_EVENT) {
+            cli_context::interrupted().store(true);
+            reset_win32_console_color();
+            fflush(stdout);
+            fflush(stderr);
+            // Terminate immediately so Windows console teardown does not race with
+            // static C++ / winpthread destructors (std::system_error on thread join).
+            TerminateProcess(GetCurrentProcess(), 0);
+            return TRUE;
+        }
+        return FALSE;
+    };
+    SetConsoleCtrlHandler(reinterpret_cast<PHANDLER_ROUTINE>(console_ctrl_handler), TRUE);
+#endif
 
     common_params params;
 
@@ -75,11 +111,6 @@ int llama_cli(int argc, char ** argv) {
     sigint_action.sa_flags = 0;
     sigaction(SIGINT, &sigint_action, NULL);
     sigaction(SIGTERM, &sigint_action, NULL);
-#elif defined (_WIN32)
-    auto console_ctrl_handler = +[](DWORD ctrl_type) -> BOOL {
-        return (ctrl_type == CTRL_C_EVENT) ? (signal_handler(SIGINT), true) : false;
-    };
-    SetConsoleCtrlHandler(reinterpret_cast<PHANDLER_ROUTINE>(console_ctrl_handler), true);
 #endif
 
     cli_context ctx_cli(params);

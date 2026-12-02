@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include "llama.h"
+#include "retro_version.h"
 
 #include <algorithm>
 #include <cctype>
@@ -675,6 +676,7 @@ inline void print_retro_header(const system_info_data & sys,
 
     const std::string border = "+" + std::string(static_cast<size_t>(box_w - 2), '-') + "+\n";
     con.write_colored(c_border, border);
+    print_kv("VERSION : ", RETRO_FULL_VERSION, c_white);
     print_kv("OS      : ", sys.os_name,     c_white);
     print_kv("RAM     : ", sys.ram_info,    c_white);
     if (!sys.cpu_brand.empty()) {
@@ -749,8 +751,8 @@ inline void print_retro_header(const system_info_data & sys,
         con.write_rule(L'-', c_border, box_w);
     }
 #else
-    std::printf("\nretro.cpp | %s | RAM: %s | SIMD: %s | Backend: %s\n",
-                sys.os_name.c_str(), sys.ram_info.c_str(), sys.simd_info.c_str(), sys.backend_dll.c_str());
+    std::printf("\n%s | %s | RAM: %s | SIMD: %s | Backend: %s\n",
+                RETRO_FULL_VERSION, sys.os_name.c_str(), sys.ram_info.c_str(), sys.simd_info.c_str(), sys.backend_dll.c_str());
     if (rt != nullptr && !rt->model_name.empty()) {
         std::printf("Model: %s (%s) | Context: %d tokens (batch %d) | Threads: %d / %d\n",
                     rt->model_name.c_str(), rt->model_ftype.c_str(),

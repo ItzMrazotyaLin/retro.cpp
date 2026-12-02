@@ -27,6 +27,8 @@
 #endif
 
 static std::function<void(int)> shutdown_handler;
+static std::mutex shutdown_handler_mtx;
+static std::atomic<bool> terminate_requested = false;
 static std::atomic_flag is_terminating = ATOMIC_FLAG_INIT;
 
 static inline void signal_handler(int signal) {
@@ -37,7 +39,14 @@ static inline void signal_handler(int signal) {
         exit(1);
     }
 
-    shutdown_handler(signal);
+    std::function<void(int)> handler;
+    {
+        std::lock_guard<std::mutex> lock(shutdown_handler_mtx);
+        handler = shutdown_handler;
+    }
+    if (handler) {
+        handler(signal);
+    }
 }
 
 // how the server is run; everything is on when it is the llama-server binary
@@ -53,8 +62,14 @@ int llama_server(int argc, char ** argv);
 int llama_server(common_params & params, int argc, char ** argv);
 void llama_server_terminate();
 void llama_server_terminate() {
-    if (shutdown_handler) {
-        shutdown_handler(0);
+    terminate_requested.store(true);
+    std::function<void(int)> handler;
+    {
+        std::lock_guard<std::mutex> lock(shutdown_handler_mtx);
+        handler = shutdown_handler;
+    }
+    if (handler) {
+        handler(0);
     }
 }
 
@@ -592,14 +607,20 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     }
     ctx_http.is_ready.store(true);
 
-    shutdown_handler = [&](int) {
-        if (models_routes.has_value()) {
-            // important to disconnect any SSE clients
-            models_routes->stopping.store(true);
-        }
-        mcp_mgr.shutdown();
-        ctx_http.stop();
-    };
+    {
+        std::lock_guard<std::mutex> lock(shutdown_handler_mtx);
+        shutdown_handler = [&](int) {
+            if (models_routes.has_value()) {
+                // important to disconnect any SSE clients
+                models_routes->stopping.store(true);
+            }
+            mcp_mgr.shutdown();
+            ctx_http.stop();
+        };
+    }
+    if (terminate_requested.load()) {
+        llama_server_terminate();
+    }
 
     try {
         models_routes->models.load_startup_models();
@@ -777,12 +798,18 @@ static int server_run_instance(common_params & params, server_role & role, commo
         notify_status(SERVER_MODEL_STATUS_LOADED, data);
     }
 
-    shutdown_handler = [&](int) {
-        sse_stopping.store(true);
-        mcp_mgr.shutdown();
-        // this will unblock start_loop()
-        ctx_server.terminate();
-    };
+    {
+        std::lock_guard<std::mutex> lock(shutdown_handler_mtx);
+        shutdown_handler = [&](int) {
+            sse_stopping.store(true);
+            mcp_mgr.shutdown();
+            // this will unblock start_loop()
+            ctx_server.terminate();
+        };
+    }
+    if (terminate_requested.load()) {
+        shutdown_handler(0);
+    }
 
     if (opts.install_signal_handlers) {
         server_install_signal_handlers();
@@ -809,6 +836,11 @@ static int server_run_instance(common_params & params, server_role & role, commo
 
     // this call blocks the main thread until queue_tasks.terminate() is called
     ctx_server.start_loop();
+
+    {
+        std::lock_guard<std::mutex> lock(shutdown_handler_mtx);
+        shutdown_handler = nullptr;
+    }
 
     clean_up();
     ctx_http.join();

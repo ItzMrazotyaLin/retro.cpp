@@ -37,11 +37,12 @@ set(TEMPLATE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/build-info.cpp.in")
 set(OUTPUT_FILE   "${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp")
 
 configure_file(${TEMPLATE_FILE} ${OUTPUT_FILE})
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/retro_version.h.in" "${CMAKE_CURRENT_BINARY_DIR}/retro_version.h" @ONLY)
 
 set(TARGET llama-common-base)
 add_library(${TARGET} STATIC ${OUTPUT_FILE})
 
-target_include_directories(${TARGET} PUBLIC .)
+target_include_directories(${TARGET} PUBLIC . ${CMAKE_CURRENT_BINARY_DIR})
 
 if (BUILD_SHARED_LIBS)
     set_target_properties(${TARGET} PROPERTIES POSITION_INDEPENDENT_CODE ON)

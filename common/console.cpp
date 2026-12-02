@@ -1276,7 +1276,10 @@ namespace console {
                 cv_stop.notify_all();
             }
             if (th.joinable()) {
-                th.join();
+                try {
+                    th.join();
+                } catch (const std::system_error &) {
+                }
             }
             replace_last(' ');
             pop_cursor();

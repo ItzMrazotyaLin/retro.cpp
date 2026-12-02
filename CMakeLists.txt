@@ -2,6 +2,17 @@ cmake_minimum_required(VERSION 3.14...3.28) # for add_link_options and implicit 
 project("llama.cpp" C CXX)
 include(CheckIncludeFileCXX)
 
+### retro.cpp version
+set(RETRO_VERSION_MAJOR  0)
+set(RETRO_VERSION_MINOR  1)
+set(RETRO_VERSION_PATCH  0)
+set(RETRO_VERSION_BUILD  2)
+set(RETRO_VERSION        "0.1")
+set(RETRO_BUILD          "02")
+set(RETRO_FULL_VERSION   "retro.cpp v${RETRO_VERSION} build ${RETRO_BUILD}")
+set(RETRO_RC_VERSION     "${RETRO_VERSION_MAJOR},${RETRO_VERSION_MINOR},${RETRO_VERSION_PATCH},${RETRO_VERSION_BUILD}")
+set(RETRO_RC_VERSION_STR "${RETRO_VERSION_MAJOR}.${RETRO_VERSION_MINOR}.${RETRO_VERSION_PATCH}.${RETRO_VERSION_BUILD}")
+
 ### llama.cpp version
 set(LLAMA_VERSION_MAJOR 1)
 set(LLAMA_VERSION_MINOR 1)
