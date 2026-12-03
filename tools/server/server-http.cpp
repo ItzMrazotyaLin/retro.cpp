@@ -1,5 +1,6 @@
 #include "common.h"
 #include "http.h"
+#include "retro_version.h"
 #include "server-http.h"
 #include "server-common.h"
 #include "ui.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -27,6 +29,8 @@ public:
     std::vector<std::thread> threads; // one thread per listener
     std::unique_ptr<httplib::ThreadPool> pool; // single pool shared among all listeners
     int n_threads_http = 0;
+    std::mutex model_name_mtx;
+    std::string model_name;
 };
 
 class server_http_task_queue : public httplib::TaskQueue {
@@ -195,11 +199,26 @@ struct gcp_params {
     }
 };
 
+void server_http_context::set_model_name(const std::string & name) {
+    std::lock_guard<std::mutex> lock(pimpl->model_name_mtx);
+    pimpl->model_name = name;
+}
+
 bool server_http_context::init(const common_params & params) {
     const gcp_params gcp;
 
     path_prefix = params.api_prefix;
     port = params.port;
+
+    if (!params.model_alias.empty()) {
+        set_model_name(*params.model_alias.begin());
+    } else if (!params.model.path.empty()) {
+        set_model_name(std::filesystem::path(params.model.path).filename().string());
+    } else if (!params.model.hf_repo.empty()) {
+        set_model_name(params.model.hf_repo);
+    } else {
+        set_model_name("router mode");
+    }
 
     if (gcp.enabled) {
         SRV_TRC("Google Cloud Platform compat: health route = %s, predict route = %s, port = %d\n", gcp.path_health.c_str(), gcp.path_predict.c_str(), gcp.port);
@@ -264,7 +283,7 @@ bool server_http_context::init_listener(const common_params & params) {
     srv.reset(new httplib::Server());
 #endif
 
-    srv->set_default_headers({{"Server", "llama.cpp"}});
+    srv->set_default_headers({{"Server", RETRO_FULL_VERSION}});
     // srv->set_logger(log_server_request); // TODO @ngxson : this is too spamy, no very useful; improve it in the future
     srv->set_exception_handler([](const httplib::Request &, httplib::Response & res, const std::exception_ptr & ep) {
         // this is fail-safe; exceptions should already handled by `ex_wrapper`
@@ -589,6 +608,105 @@ bool server_http_context::init_listener(const common_params & params) {
 
 #endif
         }
+    }
+
+    // Fallback status page when no embedded WebUI or static public_path is served
+    bool register_root_status = !params.ui;
+#if !defined(LLAMA_UI_HAS_ASSETS)
+    if (params.public_path.empty()) {
+        register_root_status = true;
+    }
+#endif
+    if (register_root_status) {
+        auto html_escape = [](const std::string & s) -> std::string {
+            std::string out;
+            out.reserve(s.size());
+            for (char c : s) {
+                switch (c) {
+                    case '&':  out += "&amp;";  break;
+                    case '<':  out += "&lt;";   break;
+                    case '>':  out += "&gt;";   break;
+                    case '"':  out += "&quot;"; break;
+                    default:   out.push_back(c); break;
+                }
+            }
+            return out;
+        };
+
+        auto serve_status_root = [this, html_escape](const httplib::Request & req, httplib::Response & res) {
+            std::string model_name;
+            {
+                std::lock_guard<std::mutex> lock(pimpl->model_name_mtx);
+                model_name = pimpl->model_name;
+            }
+            if (model_name.empty()) {
+                model_name = "none";
+            }
+            const bool ready = is_ready.load();
+            const std::string accept = ascii_lower(req.get_header_value("Accept"));
+            const bool wants_json = accept.find("application/json") != std::string::npos &&
+                                    accept.find("text/html") == std::string::npos;
+
+            res.set_header("Cache-Control", "no-cache");
+            if (wants_json) {
+                res.set_content(
+                    safe_json_to_str(json {
+                        {"status",    ready ? "ok" : "loading"},
+                        {"message",   std::string(RETRO_FULL_VERSION) + " API Server is running"},
+                        {"server",    RETRO_FULL_VERSION},
+                        {"ready",     ready},
+                        {"model",     model_name},
+                        {"endpoints", json::array({
+                            path_prefix + "/v1/chat/completions",
+                            path_prefix + "/v1/models",
+                            path_prefix + "/health"
+                        })}
+                    }),
+                    "application/json; charset=utf-8"
+                );
+                return;
+            }
+
+            const std::string escaped_model = html_escape(model_name);
+            const std::string pfx = html_escape(path_prefix);
+            std::string html =
+                "<!DOCTYPE html>\n"
+                "<html lang=\"en\">\n"
+                "<head>\n"
+                "  <meta charset=\"utf-8\">\n"
+                "  <title>" RETRO_FULL_VERSION " API Server</title>\n"
+                "  <style>\n"
+                "    body { background:#111; color:#e5e5e5; font-family:Consolas,monospace; margin:40px; line-height:1.6; }\n"
+                "    .box { max-width:680px; border:1px solid #444; padding:24px; background:#181818; }\n"
+                "    h1 { margin-top:0; font-size:20px; color:#fff; }\n"
+                "    .muted { color:#999; }\n"
+                "    .ok { color:#8fbc8f; }\n"
+                "    .loading { color:#d2b48c; }\n"
+                "    ul { padding-left:20px; }\n"
+                "    a { color:#9cdcfe; text-decoration:none; }\n"
+                "    a:hover { text-decoration:underline; }\n"
+                "    code { color:#fff; }\n"
+                "  </style>\n"
+                "</head>\n"
+                "<body>\n"
+                "  <div class=\"box\">\n"
+                "    <h1>" RETRO_FULL_VERSION " API Server is running</h1>\n"
+                "    <p><span class=\"muted\">Status:</span> <span class=\"" + std::string(ready ? "ok" : "loading") + "\">" + std::string(ready ? "ready" : "loading model...") + "</span></p>\n"
+                "    <p><span class=\"muted\">Active model:</span> <code>" + escaped_model + "</code></p>\n"
+                "    <p class=\"muted\">Available endpoints:</p>\n"
+                "    <ul>\n"
+                "      <li><code>POST " + pfx + "/v1/chat/completions</code></li>\n"
+                "      <li><a href=\"" + pfx + "/v1/models\"><code>GET " + pfx + "/v1/models</code></a></li>\n"
+                "      <li><a href=\"" + pfx + "/health\"><code>GET " + pfx + "/health</code></a></li>\n"
+                "    </ul>\n"
+                "  </div>\n"
+                "</body>\n"
+                "</html>\n";
+            res.set_content(html, "text/html; charset=utf-8");
+        };
+
+        srv->Get(params.api_prefix + "/",           serve_status_root);
+        srv->Get(params.api_prefix + "/index.html", serve_status_root);
     }
 
     // a browser that used the built-in UI keeps its service worker, so it shows the old UI even after the UI is replaced or disabled

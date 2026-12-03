@@ -36,7 +36,13 @@ static inline void signal_handler(int signal) {
         // in case it hangs, we can force terminate the server by hitting Ctrl+C twice
         // this is for better developer experience, we can remove when the server is stable enough
         fprintf(stderr, "Received second interrupt, terminating immediately.\n");
+        fflush(stdout);
+        fflush(stderr);
+#if defined(_WIN32)
+        TerminateProcess(GetCurrentProcess(), 1);
+#else
         exit(1);
+#endif
     }
 
     std::function<void(int)> handler;
@@ -358,19 +364,37 @@ static bool server_setup_features(
 }
 
 static void server_install_signal_handlers() {
+    static std::once_flag installed;
+    std::call_once(installed, []() {
 #if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
-    struct sigaction sigint_action;
-    sigint_action.sa_handler = signal_handler;
-    sigemptyset (&sigint_action.sa_mask);
-    sigint_action.sa_flags = 0;
-    sigaction(SIGINT, &sigint_action, NULL);
-    sigaction(SIGTERM, &sigint_action, NULL);
+        struct sigaction sigint_action;
+        sigint_action.sa_handler = signal_handler;
+        sigemptyset (&sigint_action.sa_mask);
+        sigint_action.sa_flags = 0;
+        sigaction(SIGINT, &sigint_action, NULL);
+        sigaction(SIGTERM, &sigint_action, NULL);
 #elif defined (_WIN32)
-    auto console_ctrl_handler = +[](DWORD ctrl_type) -> BOOL {
-        return (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) ? (signal_handler(SIGINT), true) : false;
-    };
-    SetConsoleCtrlHandler(reinterpret_cast<PHANDLER_ROUTINE>(console_ctrl_handler), true);
+        auto console_ctrl_handler = +[](DWORD ctrl_type) -> BOOL {
+            if (ctrl_type == CTRL_C_EVENT) {
+                signal_handler(SIGINT);
+                return TRUE;
+            }
+            if (ctrl_type == CTRL_BREAK_EVENT ||
+                ctrl_type == CTRL_CLOSE_EVENT ||
+                ctrl_type == CTRL_LOGOFF_EVENT ||
+                ctrl_type == CTRL_SHUTDOWN_EVENT) {
+                fflush(stdout);
+                fflush(stderr);
+                // Terminate immediately so Windows console teardown does not race with
+                // static C++ / winpthread destructors (std::system_error on thread join).
+                TerminateProcess(GetCurrentProcess(), 0);
+                return TRUE;
+            }
+            return FALSE;
+        };
+        SetConsoleCtrlHandler(reinterpret_cast<PHANDLER_ROUTINE>(console_ctrl_handler), TRUE);
 #endif
+    });
 }
 
 // once the HTTP server listens: log the addresses and spawn llama-connect if asked, so the port is
@@ -780,6 +804,12 @@ static int server_run_instance(common_params & params, server_role & role, commo
     }
 
     routes.update_meta(ctx_server);
+    {
+        const auto meta = ctx_server.get_meta();
+        if (!meta.model_name.empty()) {
+            ctx_http.set_model_name(meta.model_name);
+        }
+    }
     ctx_http.is_ready.store(true);
 
     SRV_INF("%s", "model loaded\n");
@@ -901,6 +931,7 @@ int llama_server(int argc, char ** argv) {
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+    SetConsoleTitleW(L"retro.cpp Server");
 #endif
     server_role role;
 
@@ -916,13 +947,14 @@ int llama_server(int argc, char ** argv) {
 
     common_init();
 
-    // start the stream session manager GC right after common init, before any HTTP route can
-    // touch it. lifecycle is symmetric, stop_gc() runs in clean_up() before backend free
-    server_stream_session_manager_start();
-
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
         return 1;
     }
+
+    server_install_signal_handlers();
+
+    // start the stream session manager GC after CLI parsing so --version/--help exit cleanly without spawning threads
+    server_stream_session_manager_start();
 
     SRV_INF("%s", "initializing ...\n");
 

@@ -1,4 +1,4 @@
-# retro.cpp (`v0.1 build 02`)
+# retro.cpp (`v0.1 build 03`)
 
 **Native local LLM inference (GGUF) for clean Windows 7 SP1 x64** - zero UCRT, no KB2999226 update required, and no external compiler runtime DLLs.
 
@@ -12,14 +12,14 @@
   - Compiled with MinGW-w64 (MSVCRT runtime) targeting `-D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -DNTDDI_VERSION=0x06010000`.
   - Statically links `libgcc`, `libstdc++`, `libwinpthread`, and `libgomp` (`-static -static-libgcc -static-libstdc++`), importing only standard Windows 7 system DLLs (`KERNEL32.dll`, `msvcrt.dll`, `ADVAPI32.dll`, `WS2_32.dll`).
   - Replaces Windows 8+ WinAPI calls in vendored `cpp-httplib` (`CreateFile2`, `CreateFileMappingFromApp`, `MapViewOfFileFromApp`) with Windows 7-compatible equivalents (`CreateFileW`, `CreateFileMappingW`, `MapViewOfFile`).
-  - Embeds a single clean Windows resource & application manifest (`0.1.0.2`, `retro.cpp v0.1 build 02`) declaring Windows 7 compatibility (`{35138b9a-5d96-4fbd-8e2d-a2440225f93a}`).
+  - Embeds a single clean Windows resource & application manifest (`0.1.0.3`, `retro.cpp v0.1 build 03`) declaring Windows 7 compatibility (`{35138b9a-5d96-4fbd-8e2d-a2440225f93a}`).
 - **Dynamic CPU backend dispatch (`GGML_CPU_ALL_VARIANTS=ON`)**:
   - Automatically detects hardware CPUID capabilities **and** OS `XSAVE`/`XCR0` support at runtime, loading the fastest safe backend DLL (`x64`, `SSE4.2`, `AVX`, `AVX2`, etc.) while preventing `0xC000001D` illegal-instruction crashes on Windows 7 SP1.
 - **Native Win32 Console TUI (`conhost.exe`)**:
   - Forces `CP_UTF8` console input/output (`SetConsoleOutputCP(CP_UTF8)`, `SetConsoleCP(CP_UTF8)`) and renders UTF-8 text via `WriteConsoleW` so Cyrillic and Unicode output work cleanly in classic `cmd.exe`.
   - Uses native Win32 Console APIs (`SetConsoleTextAttribute`, `FillConsoleOutputCharacterW`, `GetConsoleScreenBufferInfo`) instead of Windows 10 ANSI VT escape sequences.
 - **Hardware telemetry TUI**:
-  - Displays version (`retro.cpp v0.1 build 02`), OS version (`RtlGetVersion`), free/total physical RAM, CPU brand, active SIMD tier and loaded `ggml-cpu-*.dll`, thread count, model parameters/size, and context/batch settings.
+  - Displays version (`retro.cpp v0.1 build 03`), OS version (`RtlGetVersion`), free/total physical RAM, CPU brand, active SIMD tier and loaded `ggml-cpu-*.dll`, thread count, model parameters/size, and context/batch settings.
 
 ---
 
@@ -72,6 +72,24 @@ retro.exe --help
 ```
 
 Inside the chat session, use `/exit` (or `Ctrl+C`), `/regen`, `/clear`, `/read <file>`, and `/glob <pattern>`.
+
+### HTTP API Server (`retro-server.exe`)
+
+`retro-server.exe` exposes an OpenAI-compatible REST API on default port **`9931`** (`http://127.0.0.1:9931`):
+
+```bat
+:: Start the API server on the default port (9931)
+retro-server.exe -m models\gemma-4-e4b-it-Q4_K_M.gguf
+
+:: Custom host, port, and context size
+retro-server.exe --model models\model.gguf --host 127.0.0.1 --port 9931 -c 4096
+
+:: Check version and server CLI options
+retro-server.exe --version
+retro-server.exe --help
+```
+
+Available endpoints include `GET /` (status page / JSON), `GET /health`, `GET /v1/models`, and `POST /v1/chat/completions`.
 
 ---
 

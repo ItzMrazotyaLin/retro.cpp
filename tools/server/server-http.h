@@ -95,6 +95,7 @@ struct server_http_context {
     server_http_context();
     ~server_http_context();
 
+    void set_model_name(const std::string & name);
     bool init(const common_params & params);
     bool start();
     void stop() const;

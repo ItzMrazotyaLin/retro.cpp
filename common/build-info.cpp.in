@@ -26,12 +26,12 @@ const char * llama_build_target(void) {
 }
 
 const char * llama_build_info(void) {
-    static std::string s = std::string(RETRO_FULL_VERSION) + " (" + LLAMA_COMMIT + ")";
+    static std::string s = RETRO_FULL_VERSION;
     return s.c_str();
 }
 
 void llama_print_build_info(const char * llama_version, FILE * stream) {
     (void) llama_version;
-    fprintf(stream, "%s (commit %s)\n", RETRO_FULL_VERSION, llama_commit());
+    fprintf(stream, "%s\n", RETRO_FULL_VERSION);
     fprintf(stream, "built with %s for %s\n", llama_compiler(), llama_build_target());
 }
