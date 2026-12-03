@@ -2,8 +2,8 @@
 
 <div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)]
-[![Static Badge](https://img.shields.io/badge/version-v0.1_build_05-blue?style=for-the-badge&logo=github&labelColor=%232e34b0&color=%23565cd1)]
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
+![Static Badge](https://img.shields.io/badge/version-v0.1_build_05-blue?style=for-the-badge&logo=github&labelColor=%232e34b0&color=%23565cd1)
 
 #### LLM inference for Windows 7, based on llama.cpp
 </div>
