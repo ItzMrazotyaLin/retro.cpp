@@ -92,10 +92,19 @@ struct server_http_context {
     int port    = 9931;
     bool is_ssl = false;
 
+    struct model_status_entry {
+        std::string id;
+        uint64_t    size_bytes = 0;
+        bool        loaded     = false;
+        int         ctx_size   = 0;
+    };
+    using models_provider_t = std::function<std::vector<model_status_entry>()>;
+
     server_http_context();
     ~server_http_context();
 
     void set_model_name(const std::string & name);
+    void set_models_provider(models_provider_t provider);
     bool init(const common_params & params);
     bool start();
     void stop() const;

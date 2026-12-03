@@ -2,13 +2,11 @@
 
 <div align="center">
 
-![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Static Badge](https://img.shields.io/badge/version-v0.1_build_05-blue?style=for-the-badge&logo=github&labelColor=%232e34b0&color=%23565cd1)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+![Static Badge](https://img.shields.io/badge/version-v0.1_build_06-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
 
 #### LLM inference for Windows 7, based on llama.cpp
 </div>
-
-
 
 **Native local LLM inference (GGUF) for clean Windows 7 SP1 x64** - zero UCRT, no KB2999226 update required, and no external compiler runtime DLLs.
 
@@ -85,21 +83,31 @@ Inside the chat session, use `/exit` (or `Ctrl+C`), `/regen`, `/clear`, `/read <
 
 ### HTTP API Server (`retro-server.exe`)
 
-`retro-server.exe` exposes an OpenAI-compatible REST API on default port **`9931`** (`http://127.0.0.1:9931`):
+`retro-server.exe` exposes an OpenAI-compatible local REST API on default port **`9931`** (`http://127.0.0.1:9931`, no API key required):
+
+- **Managed multi-model mode (default when launched without `-m`):** recursively scans `-md, --models-dir` (or `models\` next to `retro-server.exe` by default) to build the model catalog **without** preloading weights into RAM (`0 MB` weight memory at startup). Models are loaded/unloaded dynamically via the management API and never autoloaded on inference requests.
+- **Single-model mode (when `-m / --model-file` is passed):** immediately loads the specified `.gguf` file into memory at startup.
 
 ```bat
-:: Start the API server on the default port (9931)
-retro-server.exe -m models\gemma-4-e4b-it-Q4_K_M.gguf
+:: Start managed API server on 127.0.0.1:9931 (0 models preloaded in RAM)
+retro-server.exe
+retro-server.exe -md "D:\My Models"
 
-:: Custom host, port, and context size
-retro-server.exe --model models\model.gguf --host 127.0.0.1 --port 9931 -c 4096
+:: Preload a single GGUF model immediately at startup
+retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" -c 4096 -t 4
 
 :: Check version and server CLI options
 retro-server.exe --version
 retro-server.exe --help
 ```
 
-Available endpoints include `GET /` (status page / JSON), `GET /health`, `GET /v1/models`, and `POST /v1/chat/completions`.
+Available endpoints:
+- `GET /` - HTML/JSON status page listing discovered models (`loaded` / `unloaded`) and endpoints
+- `GET /health` - health check
+- `GET /v1/models` - lists discovered `.gguf` models with `loaded` (`true`/`false`) and current `ctx_size`
+- `POST /api/models/load` - loads a model into RAM (`{"model": "...", "ctx_size": 4096, "threads": 4}`)
+- `POST /api/models/unload` - unloads a model from RAM (`{"model": "..."}`)
+- `POST /v1/chat/completions` - OpenAI-compatible inference (returns HTTP `400` `model_not_loaded` if the requested model is not loaded)
 
 ---
 

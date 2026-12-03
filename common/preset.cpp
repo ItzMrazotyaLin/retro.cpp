@@ -4,10 +4,23 @@
 #include "log.h"
 #include "download.h"
 
+#include <cctype>
+#include <cwchar>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <filesystem>
 #include <regex>
+
+#if defined(_WIN32)
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    ifndef NOMINMAX
+#        define NOMINMAX
+#    endif
+#    include <windows.h>
+#endif
 
 static std::string rm_leading_dashes(const std::string & str) {
     size_t pos = 0;
@@ -384,77 +397,183 @@ static bool is_draft_file(const std::string & fname) {
     return false;
 }
 
+static bool is_auxiliary_gguf_name(const std::string & lower_name) {
+    return lower_name.find("mmproj") != std::string::npos
+        || lower_name.find("vocab") != std::string::npos
+        || lower_name.find("draft") != std::string::npos;
+}
+
+static bool is_secondary_shard_name(const std::string & lower_name) {
+    const size_t pos = lower_name.find("-of-");
+    if (pos == std::string::npos || pos < 6) {
+        return false;
+    }
+    return lower_name[pos - 6] == '-' && lower_name.substr(pos - 5, 5) != "00001";
+}
+
+#if defined(_WIN32)
+static std::wstring preset_utf8_to_wstring(const std::string & s) {
+    if (s.empty()) {
+        return std::wstring();
+    }
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (wlen <= 0) {
+        return std::wstring();
+    }
+    std::wstring ws(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &ws[0], wlen);
+    return ws;
+}
+
+static std::string preset_wstring_to_utf8(const std::wstring & ws) {
+    if (ws.empty()) {
+        return std::string();
+    }
+    const int len = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) {
+        return std::string();
+    }
+    std::string s(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), &s[0], len, nullptr, nullptr);
+    return s;
+}
+
+static std::wstring preset_strip_trailing_slashes_w(std::wstring p) {
+    while (p.size() > 1 && (p.back() == L'\\' || p.back() == L'/')) {
+        if (p.size() == 3 && p[1] == L':') {
+            break;
+        }
+        p.pop_back();
+    }
+    return p;
+}
+#endif
+
 common_presets common_preset_context::load_from_models_dir(const std::string & models_dir) const {
-    const std::filesystem::path dir = models_dir;
-    if (!std::filesystem::exists(dir) || !std::filesystem::is_directory(dir)) {
-        throw std::runtime_error(string_format("error: '%s' does not exist or is not a directory\n", models_dir.c_str()));
+    if (models_dir.empty()) {
+        return {};
     }
 
-    std::vector<local_model> models;
-    auto scan_subdir = [&models](const std::filesystem::path & subdir_path, const std::string & name) {
-        std::filesystem::path model_file;
-        std::filesystem::path first_shard_file;
-        std::filesystem::path mmproj_file;
-        std::filesystem::path draft_file;
-        std::error_code ec;
-        for (const auto & entry : std::filesystem::directory_iterator(subdir_path)) {
-            if (!entry.is_regular_file(ec)) {
-                continue;
-            }
-            const std::string fname = entry.path().filename().string();
-            if (!string_ends_with(fname, ".gguf")) {
-                continue;
-            }
-            if (is_mmproj_file(fname)) {
-                mmproj_file = entry.path();
-            } else if (is_draft_file(fname)) {
-                if (draft_file.empty()) {
-                    draft_file = entry.path(); // first sidecar found wins
-                }
-            } else if (fname.find("-00001-of-") != std::string::npos) {
-                first_shard_file = entry.path();
-            } else {
-                model_file = entry.path();
-            }
-        }
-        // single file model
-        const std::filesystem::path & path = first_shard_file.empty() ? model_file : first_shard_file;
-        if (!path.empty()) {
-            models.push_back({
-                /* name        */ name,
-                /* path        */ path.string(),
-                /* path_mmproj */ mmproj_file.string(), // can be empty
-                /* path_draft  */ draft_file.string()   // can be empty
-            });
-        }
+    struct local_model {
+        std::string name;
+        std::string path;
+        std::string path_mmproj;
+        std::string path_draft;
     };
 
-    for (const auto & entry : std::filesystem::directory_iterator(dir)) {
-        std::error_code ec;
-        if (entry.is_directory(ec)) {
-            scan_subdir(entry.path(), entry.path().filename().string());
+    auto ascii_lower_copy = [](std::string s) {
+        for (char & c : s) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return s;
+    };
+
+    std::vector<local_model> models;
+
+#if defined(_WIN32)
+    const std::wstring root_w = preset_strip_trailing_slashes_w(preset_utf8_to_wstring(models_dir));
+    const DWORD root_attrs = root_w.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(root_w.c_str());
+    if (root_attrs == INVALID_FILE_ATTRIBUTES || (root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return {};
+    }
+
+    std::function<void(const std::wstring &, const std::string &)> scan_recursive_w =
+        [&](const std::wstring & dir_w, const std::string & rel_prefix) {
+            std::wstring clean_dir = preset_strip_trailing_slashes_w(dir_w);
+            if (!clean_dir.empty() && clean_dir.back() != L'\\' && clean_dir.back() != L'/') {
+                clean_dir.push_back(L'\\');
+            }
+            const std::wstring pattern = clean_dir + L"*";
+
+            WIN32_FIND_DATAW fd{};
+            HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+            if (hFind == INVALID_HANDLE_VALUE) {
+                return;
+            }
+
+            std::string dir_mmproj;
+            std::string dir_draft;
+            struct file_item {
+                std::string rel_name;
+                std::string full_path;
+            };
+            std::vector<file_item> dir_models;
+
+            do {
+                const wchar_t * wname = fd.cFileName;
+                if (std::wcscmp(wname, L".") == 0 || std::wcscmp(wname, L"..") == 0) {
+                    continue;
+                }
+                const std::string fname = preset_wstring_to_utf8(wname);
+                const std::string next_rel = rel_prefix.empty() ? fname : (rel_prefix + "/" + fname);
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+                        scan_recursive_w(clean_dir + wname, next_rel);
+                    }
+                    continue;
+                }
+                const std::string lower = ascii_lower_copy(fname);
+                if (!string_ends_with(lower, ".gguf")) {
+                    continue;
+                }
+                const std::string full_path = preset_wstring_to_utf8(clean_dir + wname);
+                if (is_mmproj_file(lower)) {
+                    dir_mmproj = full_path;
+                } else if (is_draft_file(lower)) {
+                    if (dir_draft.empty()) {
+                        dir_draft = full_path;
+                    }
+                } else if (!is_auxiliary_gguf_name(lower) && !is_secondary_shard_name(lower)) {
+                    dir_models.push_back({ next_rel, full_path });
+                }
+            } while (FindNextFileW(hFind, &fd));
+
+            FindClose(hFind);
+
+            for (const auto & item : dir_models) {
+                models.push_back({
+                    /* name        */ item.rel_name,
+                    /* path        */ item.full_path,
+                    /* path_mmproj */ dir_mmproj,
+                    /* path_draft  */ dir_draft
+                });
+            }
+        };
+
+    scan_recursive_w(root_w, "");
+#else
+    const std::filesystem::path dir = models_dir;
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+        return {};
+    }
+
+    for (const auto & entry : std::filesystem::recursive_directory_iterator(
+             dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (ec) {
+            ec.clear();
             continue;
         }
-        if (!entry.is_regular_file(ec)) {
+        std::error_code fec;
+        if (!entry.is_regular_file(fec)) {
             continue;
         }
         const std::string fname = entry.path().filename().string();
-        if (!string_ends_with(fname, ".gguf")) {
+        const std::string lower = ascii_lower_copy(fname);
+        if (!string_ends_with(lower, ".gguf") || is_auxiliary_gguf_name(lower) || is_secondary_shard_name(lower)) {
             continue;
         }
-        if (is_mmproj_file(fname) || is_draft_file(fname)) {
-            continue; // companion file, cannot be loaded as a model on its own
-        }
-        // single file model
-        std::string name = fname;
-        string_replace_all(name, ".gguf", "");
+        std::error_code rec;
+        std::filesystem::path rel = std::filesystem::relative(entry.path(), dir, rec);
+        std::string rel_name = rec ? fname : rel.generic_string();
         models.push_back({
-            /* name        */ name,
+            /* name        */ rel_name,
             /* path        */ entry.path().string(),
             /* path_mmproj */ "",
             /* path_draft  */ ""
         });
     }
+#endif
 
     // convert local models to presets
     common_presets out;

@@ -20,6 +20,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <exception>
 #include <filesystem>
 #include <mutex>
@@ -604,8 +605,37 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     ctx_http.post("/models",               ex_wrapper(models_routes->post_router_models));
     ctx_http.post("/models/load",          ex_wrapper(models_routes->post_router_models_load));
     ctx_http.post("/models/unload",        ex_wrapper(models_routes->post_router_models_unload));
+    ctx_http.post("/api/models/load",      ex_wrapper(models_routes->post_router_models_load));
+    ctx_http.post("/api/models/unload",    ex_wrapper(models_routes->post_router_models_unload));
     ctx_http.get ("/models/sse",           ex_wrapper(models_routes->get_router_models_sse));
     ctx_http.del ("/models",               ex_wrapper(models_routes->del_router_models));
+
+    ctx_http.set_models_provider([&models_routes, &params]() {
+        std::vector<server_http_context::model_status_entry> list;
+        if (!models_routes.has_value()) {
+            return list;
+        }
+        auto metas = models_routes->models.get_all_meta();
+        list.reserve(metas.size());
+        for (const auto & m : metas) {
+            if (m.hidden) {
+                continue;
+            }
+            int ctx_sz = 0;
+            if (m.is_ready()) {
+                if (m.loaded_info.contains("ctx_size") && m.loaded_info.at("ctx_size").is_number_integer()) {
+                    ctx_sz = m.loaded_info.at("ctx_size").get<int>();
+                } else if (m.loaded_info.contains("meta") && m.loaded_info.at("meta").is_object() &&
+                           m.loaded_info.at("meta").contains("n_ctx") && m.loaded_info.at("meta").at("n_ctx").is_number_integer()) {
+                    ctx_sz = m.loaded_info.at("meta").at("n_ctx").get<int>();
+                } else {
+                    ctx_sz = m.configured_ctx_size > 0 ? m.configured_ctx_size : params.n_ctx;
+                }
+            }
+            list.push_back({ m.name, m.file_size, m.is_ready(), ctx_sz });
+        }
+        return list;
+    });
 
     server_register_routes(ctx_http, routes);
     server_register_stream_routes(ctx_http,
@@ -815,6 +845,19 @@ static int server_run_instance(common_params & params, server_role & role, commo
             ctx_http.set_model_name(meta.model_name);
         }
     }
+    ctx_http.set_models_provider([&ctx_http, &ctx_server]() {
+        const auto meta = ctx_server.get_meta();
+        std::vector<server_http_context::model_status_entry> list;
+        if (!meta.model_name.empty()) {
+            list.push_back({
+                meta.model_name,
+                meta.model_size,
+                ctx_http.is_ready.load(),
+                static_cast<int>(meta.slot_n_ctx)
+            });
+        }
+        return list;
+    });
     ctx_http.is_ready.store(true);
 
     SRV_INF("%s", "model loaded\n");
@@ -935,16 +978,16 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
 static void print_retro_server_help() {
     printf("%s - Native Windows 7 API Server\n", RETRO_FULL_VERSION);
     printf("Usage: retro-server.exe [options]\n\n");
-    printf("  [CORE] -m, --model <path>    Path to GGUF model (lists models/ if omitted)\n");
-    printf("  [CORE] --host <ip>           Bind IP address (default: 127.0.0.1)\n");
-    printf("  [CORE] --port <num>          Listen port (default: 9931)\n");
-    printf("  [CORE] -c, --ctx-size <n>    Context window size in tokens (0 = from model)\n");
-    printf("  [CORE] -t, --threads <n>     CPU threads for generation\n");
-    printf("  [CORE] --api-key <key>       Require Bearer API key for requests\n");
-    printf("  [CORE] --version             Show version information and exit\n");
-    printf("  [CORE] -h, --help            Show this help message and exit\n\n");
-    printf("Note: Other advanced ggml flags (e.g. --models-dir, -np) are also supported,\n");
-    printf("      but hidden here for brevity.\n");
+    printf("  [CORE] -m, --model-file <path>  Preload single GGUF model at startup\n");
+    printf("  [CORE] -md, --models-dir <dir>  Models folder to scan (default: models/)\n");
+    printf("  [CORE] --host <ip>              Bind IP address (default: 127.0.0.1)\n");
+    printf("  [CORE] --port <num>             Listen port (default: 9931)\n");
+    printf("  [CORE] -c, --ctx-size <n>       Context window size in tokens (0 = from model)\n");
+    printf("  [CORE] -t, --threads <n>        CPU threads for generation\n");
+    printf("  [CORE] --version                Show version information and exit\n");
+    printf("  [CORE] -h, --help               Show this help message and exit\n\n");
+    printf("Note: Other advanced ggml flags (e.g. -ngl, -np, --repeat-penalty)\n");
+    printf("      are also supported, but hidden here for brevity.\n");
 }
 
 static std::string retro_path_to_utf8(const std::filesystem::path & p) {
@@ -952,146 +995,282 @@ static std::string retro_path_to_utf8(const std::filesystem::path & p) {
     return std::string(u8.begin(), u8.end());
 }
 
-static std::string retro_ascii_lower(std::string s) {
-    for (char & c : s) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#if defined(_WIN32)
+static std::wstring retro_utf8_to_wstring(const std::string & s) {
+    if (s.empty()) {
+        return std::wstring();
+    }
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (wlen <= 0) {
+        return std::wstring();
+    }
+    std::wstring ws(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &ws[0], wlen);
+    return ws;
+}
+
+static std::string retro_wstring_to_utf8(const std::wstring & ws) {
+    if (ws.empty()) {
+        return std::string();
+    }
+    const int len = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) {
+        return std::string();
+    }
+    std::string s(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), &s[0], len, nullptr, nullptr);
+    return s;
+}
+
+static std::vector<std::string> retro_parse_win32_cmdline_utf8() {
+    const wchar_t * cmd = GetCommandLineW();
+    std::vector<std::string> out;
+    if (!cmd) {
+        return out;
+    }
+
+    const wchar_t * p = cmd;
+    while (*p != L'\0') {
+        while (*p == L' ' || *p == L'\t') {
+            ++p;
+        }
+        if (*p == L'\0') {
+            break;
+        }
+        std::wstring arg;
+        bool in_quotes = false;
+        while (*p != L'\0') {
+            if (!in_quotes && (*p == L' ' || *p == L'\t')) {
+                break;
+            }
+            if (*p == L'\\') {
+                size_t backslashes = 0;
+                while (*p == L'\\') {
+                    ++backslashes;
+                    ++p;
+                }
+                if (*p == L'"') {
+                    arg.append(backslashes / 2, L'\\');
+                    if ((backslashes % 2) != 0) {
+                        arg.push_back(L'"');
+                        ++p;
+                    } else {
+                        in_quotes = !in_quotes;
+                        ++p;
+                    }
+                } else {
+                    arg.append(backslashes, L'\\');
+                }
+            } else if (*p == L'"') {
+                if (in_quotes && *(p + 1) == L'"') {
+                    arg.push_back(L'"');
+                    p += 2;
+                } else {
+                    in_quotes = !in_quotes;
+                    ++p;
+                }
+            } else {
+                arg.push_back(*p);
+                ++p;
+            }
+        }
+        out.push_back(retro_wstring_to_utf8(arg));
+    }
+    return out;
+}
+#endif
+
+static std::string retro_clean_cli_path(std::string s) {
+    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+        s = s.substr(1, s.size() - 2);
+    } else if (!s.empty() && s.back() == '"' && s.find('"') == s.size() - 1) {
+        // Strip unmatched trailing quote produced when cmd.exe passes `"C:\dir\"`
+        s.pop_back();
     }
     return s;
 }
 
-static bool retro_is_auxiliary_gguf(const std::string & lower_name) {
-    return lower_name.find("mmproj") != std::string::npos
-        || lower_name.find("vocab") != std::string::npos
-        || lower_name.find("draft") != std::string::npos;
-}
-
-struct retro_local_model_info {
-    std::string rel_path;
-    uint64_t size_bytes = 0;
-};
-
-static std::string retro_format_size(uint64_t bytes) {
-    char buf[32];
-    const double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
-    if (gb >= 1.0) {
-        std::snprintf(buf, sizeof(buf), "%.2f GB", gb);
-    } else {
-        const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
-        std::snprintf(buf, sizeof(buf), "%.1f MB", mb);
+static std::vector<std::string> retro_normalize_server_args(std::vector<std::string> raw) {
+    std::vector<std::string> norm;
+    norm.reserve(raw.size());
+    if (!raw.empty()) {
+        norm.push_back(std::move(raw[0]));
     }
-    return std::string(buf);
+    for (size_t i = 1; i < raw.size(); ++i) {
+        const std::string & tok = raw[i];
+        if (tok == "--") {
+            for (size_t j = i; j < raw.size(); ++j) {
+                norm.push_back(std::move(raw[j]));
+            }
+            break;
+        }
+        if (tok == "-md" || tok == "--models-dir" || tok == "-m" || tok == "--model-file") {
+            norm.push_back(tok);
+            if (i + 1 < raw.size() && !raw[i + 1].empty() && raw[i + 1][0] != '-') {
+                std::string joined = raw[i + 1];
+                size_t k = i + 2;
+                while (k < raw.size() && !raw[k].empty() && raw[k][0] != '-') {
+                    joined.push_back(' ');
+                    joined += raw[k];
+                    ++k;
+                }
+                norm.push_back(retro_clean_cli_path(std::move(joined)));
+                i = k - 1;
+            }
+            continue;
+        }
+        const std::string eq_prefixes[] = { "--models-dir=", "--model-file=", "-md=", "-m=" };
+        bool handled_eq = false;
+        for (const std::string & pfx : eq_prefixes) {
+            if (tok.rfind(pfx, 0) == 0) {
+                std::string val = tok.substr(pfx.size());
+                size_t k = i + 1;
+                while (k < raw.size() && !raw[k].empty() && raw[k][0] != '-') {
+                    val.push_back(' ');
+                    val += raw[k];
+                    ++k;
+                }
+                norm.push_back(pfx + retro_clean_cli_path(std::move(val)));
+                i = k - 1;
+                handled_eq = true;
+                break;
+            }
+        }
+        if (!handled_eq) {
+            norm.push_back(tok);
+        }
+    }
+    return norm;
 }
 
-static void retro_server_print_utf8(const std::string & text) {
 #if defined(_WIN32)
-    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode = 0;
-    if (hOut != INVALID_HANDLE_VALUE && hOut != nullptr &&
-            GetFileType(hOut) == FILE_TYPE_CHAR && GetConsoleMode(hOut, &mode)) {
-        const int wlen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-        if (wlen > 0) {
-            std::vector<wchar_t> wbuf(static_cast<size_t>(wlen));
-            MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wbuf.data(), wlen);
-            DWORD written = 0;
-            WriteConsoleW(hOut, wbuf.data(), static_cast<DWORD>(wlen), &written, nullptr);
+static bool retro_win32_file_exists_utf8(const std::string & path_utf8) {
+    const std::wstring w = retro_utf8_to_wstring(path_utf8);
+    if (w.empty()) {
+        return false;
+    }
+    const DWORD attrs = GetFileAttributesW(w.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+#endif
+
+static std::string retro_join_path_utf8(const std::string & base, const std::string & rel) {
+    if (base.empty()) {
+        return rel;
+    }
+    std::string out = base;
+    while (!out.empty() && (out.back() == '\\' || out.back() == '/')) {
+        if (out.size() == 3 && out[1] == ':') {
+            break;
+        }
+        out.pop_back();
+    }
+    if (!out.empty() && out.back() != '\\' && out.back() != '/') {
+#if defined(_WIN32)
+        out.push_back('\\');
+#else
+        out.push_back('/');
+#endif
+    }
+    out += rel;
+    return out;
+}
+
+static void retro_resolve_relative_model_path(common_params & params, const server_role & role) {
+    // non-const check not needed if we inspect path directly; caller skips when managed by router
+    (void) role;
+    if (params.model.path.empty()) {
+        return;
+    }
+#if defined(_WIN32)
+    if (retro_win32_file_exists_utf8(params.model.path)) {
+        return;
+    }
+    const std::filesystem::path model_p(retro_utf8_to_wstring(params.model.path));
+    if (!model_p.is_relative()) {
+        return;
+    }
+
+    std::vector<std::string> bases;
+    if (!params.models_dir.empty()) {
+        bases.push_back(params.models_dir);
+    } else {
+        try {
+            const std::filesystem::path exe_dir = get_server_exec_path().parent_path();
+            bases.push_back(retro_path_to_utf8(exe_dir / "models"));
+            bases.push_back(retro_path_to_utf8(exe_dir));
+        } catch (...) {
+        }
+    }
+    for (const std::string & base : bases) {
+        const std::string candidate = retro_join_path_utf8(base, params.model.path);
+        if (retro_win32_file_exists_utf8(candidate)) {
+            params.model.path = candidate;
+            LOG_INF("srv  %12s: resolved relative model path to '%s'\n", "retro_server", params.model.path.c_str());
+            return;
+        }
+    }
+#else
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(params.model.path, ec)) {
+        return;
+    }
+    const std::filesystem::path model_p(params.model.path);
+    if (!model_p.is_relative()) {
+        return;
+    }
+    std::vector<std::filesystem::path> bases;
+    if (!params.models_dir.empty()) {
+        bases.emplace_back(params.models_dir);
+    } else {
+        try {
+            const std::filesystem::path exe_dir = get_server_exec_path().parent_path();
+            bases.push_back(exe_dir / "models");
+            bases.push_back(exe_dir);
+        } catch (...) {
+        }
+    }
+    for (const auto & base : bases) {
+        const auto candidate = base / model_p;
+        if (std::filesystem::is_regular_file(candidate, ec)) {
+            params.model.path = candidate.string();
             return;
         }
     }
 #endif
-    std::fwrite(text.data(), 1, text.size(), stdout);
-    std::fflush(stdout);
-}
-
-static int retro_server_list_local_models_and_exit() {
-    std::filesystem::path exe_dir;
-    try {
-        exe_dir = get_server_exec_path().parent_path();
-    } catch (const std::exception & e) {
-        retro_server_print_utf8(std::string(RETRO_FULL_VERSION) + " - Native Windows 7 API Server\n");
-        retro_server_print_utf8(std::string("Error: failed to resolve executable directory: ") + e.what() + "\n");
-        return 1;
-    }
-
-    const std::filesystem::path models_dir = exe_dir / "models";
-    const std::string models_dir_utf8 = retro_path_to_utf8(models_dir);
-
-    std::string out;
-    out += std::string(RETRO_FULL_VERSION) + " - Native Windows 7 API Server\n";
-    out += "No model specified (-m / --model).\n\n";
-
-    std::error_code ec;
-    if (!std::filesystem::exists(models_dir, ec) || !std::filesystem::is_directory(models_dir, ec)) {
-        out += "Local models folder was not found:\n  " + models_dir_utf8 + "\n\n";
-        out += "Place .gguf model files into 'models\\' next to retro-server.exe and launch:\n";
-        out += "Usage: retro-server.exe -m models\\<filename>.gguf\n";
-        retro_server_print_utf8(out);
-        return 0;
-    }
-
-    std::vector<retro_local_model_info> found_models;
-    for (const auto & entry : std::filesystem::recursive_directory_iterator(
-             models_dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-        if (ec) {
-            ec.clear();
-            continue;
-        }
-        std::error_code fec;
-        if (!entry.is_regular_file(fec)) {
-            continue;
-        }
-        const std::string fname = retro_path_to_utf8(entry.path().filename());
-        const std::string lower = retro_ascii_lower(fname);
-        if (!string_ends_with(lower, ".gguf") || retro_is_auxiliary_gguf(lower)) {
-            continue;
-        }
-        std::error_code rec;
-        std::filesystem::path rel = std::filesystem::relative(entry.path(), models_dir, rec);
-        std::string rel_utf8 = rec ? fname : retro_path_to_utf8(rel);
-#if defined(_WIN32)
-        std::replace(rel_utf8.begin(), rel_utf8.end(), '/', '\\');
-#endif
-        uint64_t sz = std::filesystem::file_size(entry.path(), fec);
-        if (fec) {
-            sz = 0;
-        }
-        found_models.push_back({ std::move(rel_utf8), sz });
-    }
-
-    std::sort(found_models.begin(), found_models.end(),
-              [](const retro_local_model_info & a, const retro_local_model_info & b) {
-                  return retro_ascii_lower(a.rel_path) < retro_ascii_lower(b.rel_path);
-              });
-
-    if (found_models.empty()) {
-        out += "Folder '" + models_dir_utf8 + "' is empty (no .gguf models found).\n\n";
-        out += "Place .gguf model files into 'models\\' next to retro-server.exe and launch:\n";
-        out += "Usage: retro-server.exe -m models\\<filename>.gguf\n";
-        retro_server_print_utf8(out);
-        return 0;
-    }
-
-    out += "Available models in 'models\\':\n";
-    for (size_t i = 0; i < found_models.size(); ++i) {
-        char idx[32];
-        std::snprintf(idx, sizeof(idx), "  %2zu. ", i + 1);
-        out += idx + found_models[i].rel_path + " (" + retro_format_size(found_models[i].size_bytes) + ")\n";
-    }
-    out += "\nUsage: retro-server.exe -m models\\" + found_models[0].rel_path + "\n";
-    retro_server_print_utf8(out);
-    return 0;
 }
 
 int llama_server(int argc, char ** argv) {
+    (void) argc;
+    (void) argv;
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
     SetConsoleTitleW(L"retro.cpp Server");
+    std::vector<std::string> raw_args = retro_parse_win32_cmdline_utf8();
+#else
+    std::vector<std::string> raw_args;
+    raw_args.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        raw_args.emplace_back(argv[i]);
+    }
 #endif
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--") == 0) {
+    std::vector<std::string> norm_args = retro_normalize_server_args(std::move(raw_args));
+    std::vector<char *> norm_argv;
+    norm_argv.reserve(norm_args.size());
+    for (std::string & s : norm_args) {
+        norm_argv.push_back(s.data());
+    }
+    int norm_argc = static_cast<int>(norm_argv.size());
+    char ** norm_argv_ptr = norm_argv.data();
+
+    for (int i = 1; i < norm_argc; ++i) {
+        if (std::strcmp(norm_argv_ptr[i], "--") == 0) {
             break;
         }
-        if (std::strcmp(argv[i], "-h") == 0 || std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "--usage") == 0) {
+        if (std::strcmp(norm_argv_ptr[i], "-h") == 0 ||
+                std::strcmp(norm_argv_ptr[i], "--help") == 0 ||
+                std::strcmp(norm_argv_ptr[i], "--usage") == 0) {
             print_retro_server_help();
             fflush(stdout);
             return 0;
@@ -1112,19 +1291,28 @@ int llama_server(int argc, char ** argv) {
 
     common_init();
 
-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
+    if (!common_params_parse(norm_argc, norm_argv_ptr, params, LLAMA_EXAMPLE_SERVER)) {
         return 1;
     }
 
     const bool has_explicit_model = !params.model.path.empty()
                                  || !params.model.url.empty()
                                  || !params.model.hf_repo.empty()
-                                 || !params.model.docker_repo.empty()
-                                 || !params.models_dir.empty()
-                                 || !params.models_preset.empty()
-                                 || !params.models_preset_hf.empty();
+                                 || !params.model.docker_repo.empty();
     if (!role.is_managed_by_router() && !has_explicit_model) {
-        return retro_server_list_local_models_and_exit();
+        if (params.models_dir.empty()) {
+            try {
+                params.models_dir = retro_path_to_utf8(get_server_exec_path().parent_path() / "models");
+            } catch (...) {
+                params.models_dir = "models";
+            }
+        }
+        // Managed local server starts with 0 weights in RAM and never autoloads on inference
+        params.models_autoload = false;
+    }
+
+    if (!role.is_managed_by_router()) {
+        retro_resolve_relative_model_path(params, role);
     }
 
     server_install_signal_handlers();
@@ -1137,7 +1325,7 @@ int llama_server(int argc, char ** argv) {
     llama_backend_init();
     llama_numa_init(params.numa);
 
-    const int result = server_run(params, argc, argv, role, server_run_opts{});
+    const int result = server_run(params, norm_argc, norm_argv_ptr, role, server_run_opts{});
     common_log_flush(common_log_main());
     return result;
 }

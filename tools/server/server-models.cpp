@@ -18,6 +18,7 @@
 #include <functional>
 #include <optional>
 #include <algorithm>
+#include <cctype>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -394,12 +395,43 @@ void server_model_meta::update_caps(const common_params & base) {
 
     // read the output modalities and the trained context from the GGUF metadata
     std::vector<std::string> output_modalities = {"text"};
+    model_path = params.model.path;
+    file_size  = 0;
     if (!params.model.path.empty()) {
+#if defined(_WIN32)
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, params.model.path.data(), static_cast<int>(params.model.path.size()), nullptr, 0);
+        if (wlen > 0) {
+            std::wstring wp(static_cast<size_t>(wlen), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, params.model.path.data(), static_cast<int>(params.model.path.size()), &wp[0], wlen);
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (GetFileAttributesExW(wp.c_str(), GetFileExInfoStandard, &fad)) {
+                file_size = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | static_cast<uint64_t>(fad.nFileSizeLow);
+            }
+        }
+#else
+        std::error_code ec;
+        const uint64_t sz = std::filesystem::file_size(params.model.path, ec);
+        if (!ec) {
+            file_size = sz;
+        }
+#endif
         const common_gguf_info info = common_get_gguf_info(params.model.path);
         // same rule as mtmd_helper_get_capabilities()
         const bool can_chat = !gen_audio || info.has_chat_tmpl;
         output_modalities = server_model_output_modalities(info.decision_type, can_chat, gen_audio);
         n_ctx_train       = info.n_ctx_train;
+    }
+
+    configured_ctx_size = base.n_ctx;
+    configured_threads  = base.cpuparams.n_threads;
+    {
+        std::string v;
+        if (preset.get_option("LLAMA_ARG_CTX_SIZE", v) && !v.empty()) {
+            try { configured_ctx_size = std::stoi(v); } catch (...) {}
+        }
+        if (preset.get_option("LLAMA_ARG_THREADS", v) && !v.empty()) {
+            try { configured_threads = std::stoi(v); } catch (...) {}
+        }
     }
 
     // offline discovery cannot see video; a loaded model reports it
@@ -426,9 +458,10 @@ server_models::server_models(
     // do not propagate these options, but allow preset to explicitly set them
     base_preset.unset_option("LLAMA_ARG_LOG_FILE");
 
-    // set binary path
+    // set binary path (UTF-8 on Windows so CreateProcessW handles Cyrillic paths)
     try {
-        bin_path = get_server_exec_path().string();
+        auto u8 = get_server_exec_path().u8string();
+        bin_path = std::string(u8.begin(), u8.end());
     } catch (const std::exception & e) {
         bin_path = argv[0];
         SRV_WRN("failed to get server executable path: %s\n", e.what());
@@ -738,15 +771,13 @@ void server_models::notify_sse(const std::string & event, const std::string & mo
 }
 
 void server_models::load_models() {
-    // Phase 1: load presets from all sources - pure I/O, no lock needed
-    // 1. cached models
-    common_presets cached_models = ctx_preset.load_from_cache();
-    SRV_TRC("Loaded %zu cached model presets from %s\n", cached_models.size(), hf_cache::get_cache_path().c_str());
-    // 2. local models from --models-dir
+    // Phase 1: load presets from local --models-dir (and optional --models-preset INI) without touching global HF cache
+    common_presets cached_models;
+    // local models from --models-dir (recursively scanned)
     common_presets local_models;
     if (!base_params.models_dir.empty()) {
         local_models = ctx_preset.load_from_models_dir(base_params.models_dir);
-        SRV_TRC("Loaded %zu local model presets from %s\n", local_models.size(), base_params.models_dir.c_str());
+        SRV_INF("Found %zu local model(s) in %s\n", local_models.size(), base_params.models_dir.c_str());
     }
     // 3. custom-path models from presets
     common_preset global = {};
@@ -918,16 +949,18 @@ void server_models::load_models() {
         // skipped on reload, see startup_models
         if (startup_models.has_value()) {
             std::vector<std::string> models_to_load;
-            for (const auto & [name, inst] : mapping) {
-                std::string val;
-                if (inst.meta.preset.get_option(COMMON_ARG_PRESET_LOAD_ON_STARTUP, val) && common_arg_utils::is_truthy(val)) {
-                    models_to_load.push_back(name);
+            if (base_params.models_autoload) {
+                for (const auto & [name, inst] : mapping) {
+                    std::string val;
+                    if (inst.meta.preset.get_option(COMMON_ARG_PRESET_LOAD_ON_STARTUP, val) && common_arg_utils::is_truthy(val)) {
+                        models_to_load.push_back(name);
+                    }
                 }
-            }
-            if ((int)models_to_load.size() > base_params.models_max) {
-                throw std::runtime_error(string_format(
-                    "number of models to load on startup (%zu) exceeds models_max (%d)",
-                    models_to_load.size(), base_params.models_max));
+                if ((int)models_to_load.size() > base_params.models_max) {
+                    throw std::runtime_error(string_format(
+                        "number of models to load on startup (%zu) exceeds models_max (%d)",
+                        models_to_load.size(), base_params.models_max));
+                }
             }
 
             // to be lazy-loaded after main() setup phase is completed
@@ -1099,20 +1132,35 @@ void server_models::update_meta(const std::string & name, const server_model_met
     cv.notify_all(); // notify wait_until_loading_finished
 }
 
-bool server_models::has_model(const std::string & name) {
-    std::lock_guard<std::mutex> lk(mutex);
-    if (mapping.find(name) != mapping.end()) {
-        return true;
+static std::string normalize_model_query(std::string s) {
+    std::replace(s.begin(), s.end(), '\\', '/');
+    while (s.rfind("./", 0) == 0) {
+        s.erase(0, 2);
     }
-    for (const auto & [key, inst] : mapping) {
-        if (inst.meta.aliases.count(name)) {
-            return true;
+    return s;
+}
+
+static std::string strip_gguf_ext(const std::string & s) {
+    if (s.size() > 5) {
+        std::string tail = s.substr(s.size() - 5);
+        for (char & c : tail) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (tail == ".gguf") {
+            return s.substr(0, s.size() - 5);
         }
     }
-    return false;
+    return s;
+}
+
+bool server_models::has_model(const std::string & name) {
+    return get_meta(name).has_value();
 }
 
 std::optional<server_model_meta> server_models::get_meta(const std::string & name) {
+    if (name.empty()) {
+        return std::nullopt;
+    }
     std::unique_lock<std::mutex> lk(mutex);
     if (need_reload) {
         lk.unlock();
@@ -1128,6 +1176,30 @@ std::optional<server_model_meta> server_models::get_meta(const std::string & nam
         if (inst.meta.aliases.count(name)) {
             return inst.meta;
         }
+    }
+
+    const std::string norm_q = normalize_model_query(name);
+    const std::string norm_q_no_ext = strip_gguf_ext(norm_q);
+    std::string unique_match;
+    int match_count = 0;
+
+    for (const auto & [key, inst] : mapping) {
+        const std::string norm_k = normalize_model_query(key);
+        const std::string norm_p = normalize_model_query(inst.meta.model_path);
+        if (norm_k == norm_q || norm_p == norm_q) {
+            return inst.meta;
+        }
+        const size_t slash = norm_k.find_last_of('/');
+        const std::string base = (slash == std::string::npos) ? norm_k : norm_k.substr(slash + 1);
+        const std::string base_no_ext = strip_gguf_ext(base);
+        const std::string norm_k_no_ext = strip_gguf_ext(norm_k);
+        if (norm_k_no_ext == norm_q_no_ext || base == norm_q || base_no_ext == norm_q_no_ext) {
+            unique_match = key;
+            ++match_count;
+        }
+    }
+    if (match_count == 1) {
+        return mapping.at(unique_match).meta;
     }
     return std::nullopt;
 }
@@ -1240,6 +1312,15 @@ void server_models::load(const std::string & name, const load_options & opts) {
     inst.subproc = std::make_shared<server_subproc>();
     {
         SRV_INF("spawning server instance with name=%s on port %d\n", inst.meta.name.c_str(), inst.meta.port);
+
+        if (opts.ctx_size.has_value() && *opts.ctx_size > 0) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_CTX_SIZE", std::to_string(*opts.ctx_size));
+            inst.meta.configured_ctx_size = *opts.ctx_size;
+        }
+        if (opts.threads.has_value() && *opts.threads > 0) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_THREADS", std::to_string(*opts.threads));
+            inst.meta.configured_threads = *opts.threads;
+        }
 
         inst.meta.update_args(ctx_preset, bin_path); // render args
 
@@ -2027,31 +2108,43 @@ static void res_err(std::unique_ptr<server_http_res> & res, const json & error_d
 }
 
 static bool router_validate_model(std::string & name, server_models & models, bool models_autoload, std::unique_ptr<server_http_res> & res) {
+    (void) models_autoload;
     if (name.empty()) {
         res_err(res, format_error_response("model name is missing from the request", ERROR_TYPE_INVALID_REQUEST));
         return false;
     }
     auto meta = models.get_meta(name);
     if (!meta.has_value()) {
-        res_err(res, format_error_response(string_format("model '%s' not found", name.c_str()), ERROR_TYPE_INVALID_REQUEST));
+        res->status = 404;
+        res->data = safe_json_to_str({
+            {"error", {
+                {"message", string_format("model '%s' not found", name.c_str())},
+                {"type",    "not_found_error"},
+                {"code",    404}
+            }}
+        });
         return false;
     }
-    // resolve alias to canonical model name
+    // resolve alias/path to canonical model name
     name = meta->name;
-    if (!models_autoload && !meta->is_running()) {
-        res_err(res, format_error_response("model is not loaded", ERROR_TYPE_INVALID_REQUEST));
+    // Strict no-autoload protection: never auto-load models on inference requests
+    if (!meta->is_ready()) {
+        res->status = 400;
+        res->data = safe_json_to_str({
+            {"error", {
+                {"message", "Model is not loaded. Call POST /api/models/load first."},
+                {"type",    "model_not_loaded"}
+            }}
+        });
         return false;
     }
     return true;
 }
 
 static bool is_autoload(const common_params & params, const server_http_req & req) {
-    std::string autoload = req.get_param("autoload");
-    if (autoload.empty()) {
-        return params.models_autoload;
-    } else {
-        return autoload == "true" || autoload == "1";
-    }
+    (void) params;
+    (void) req;
+    return false;
 }
 
 // percent encode one query or path component, covers reserved chars without pulling in
@@ -2197,17 +2290,79 @@ void server_models_routes::init_routes() {
         auto res = std::make_unique<server_http_res>();
         json body = json::parse(req.body);
         std::string name = json_value(body, "model", std::string());
+        if (name.empty()) {
+            res_err(res, format_error_response("model is required", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
         auto meta = models.get_meta(name);
+        if (!meta.has_value()) {
+            // Re-scan local models_dir in case a new GGUF file was added while running
+            models.load_models();
+            meta = models.get_meta(name);
+        }
         if (!meta.has_value()) {
             res_err(res, format_error_response("model is not found", ERROR_TYPE_NOT_FOUND));
             return res;
         }
-        if (meta->is_running()) {
-            res_err(res, format_error_response("model is already running", ERROR_TYPE_INVALID_REQUEST));
+
+        auto extract_ctx_size = [](const server_model_meta & m, int fallback_ctx) {
+            if (m.loaded_info.contains("ctx_size") && m.loaded_info.at("ctx_size").is_number_integer()) {
+                return m.loaded_info.at("ctx_size").get<int>();
+            }
+            if (m.loaded_info.contains("meta") && m.loaded_info.at("meta").is_object() &&
+                    m.loaded_info.at("meta").contains("n_ctx") && m.loaded_info.at("meta").at("n_ctx").is_number_integer()) {
+                return m.loaded_info.at("meta").at("n_ctx").get<int>();
+            }
+            return m.configured_ctx_size > 0 ? m.configured_ctx_size : fallback_ctx;
+        };
+
+        if (meta->is_ready()) {
+            res_ok(res, {
+                {"success",  true},
+                {"model",    meta->name},
+                {"loaded",   true},
+                {"ctx_size", extract_ctx_size(*meta, params.n_ctx)},
+            });
             return res;
         }
-        models.load(meta->name);
-        res_ok(res, {{"success", true}});
+
+        if (meta->status == SERVER_MODEL_STATUS_UNLOADED) {
+            server_models::load_options load_opts;
+            if (body.contains("ctx_size") && body.at("ctx_size").is_number_integer()) {
+                const int c = body.at("ctx_size").get<int>();
+                if (c > 0) {
+                    load_opts.ctx_size = c;
+                }
+            }
+            if (body.contains("threads") && body.at("threads").is_number_integer()) {
+                const int t = body.at("threads").get<int>();
+                if (t > 0) {
+                    load_opts.threads = t;
+                }
+            }
+            models.load(meta->name, load_opts);
+        }
+
+        // Wait until model finishes loading (or fails/cancels) so clients can query or chat right after /api/models/load returns
+        models.wait(meta->name, [&](const server_model_meta & m) {
+            if (req.should_stop && req.should_stop()) {
+                return true;
+            }
+            return m.status == SERVER_MODEL_STATUS_LOADED || m.status == SERVER_MODEL_STATUS_UNLOADED;
+        });
+
+        auto final_meta = models.get_meta(meta->name);
+        if (!final_meta.has_value() || !final_meta->is_ready()) {
+            res_err(res, format_error_response("failed to load model", ERROR_TYPE_SERVER));
+            return res;
+        }
+
+        res_ok(res, {
+            {"success",  true},
+            {"model",    final_meta->name},
+            {"loaded",   true},
+            {"ctx_size", extract_ctx_size(*final_meta, params.n_ctx)},
+        });
         return res;
     };
 
@@ -2227,6 +2382,19 @@ void server_models_routes::init_routes() {
             if (meta.hidden) {
                 continue; // cache model deduplicated by a preset
             }
+            const bool is_loaded = meta.is_ready();
+            int current_ctx_size = 0;
+            if (is_loaded) {
+                if (meta.loaded_info.contains("ctx_size") && meta.loaded_info.at("ctx_size").is_number_integer()) {
+                    current_ctx_size = meta.loaded_info.at("ctx_size").get<int>();
+                } else if (meta.loaded_info.contains("meta") && meta.loaded_info.at("meta").is_object() &&
+                           meta.loaded_info.at("meta").contains("n_ctx") && meta.loaded_info.at("meta").at("n_ctx").is_number_integer()) {
+                    current_ctx_size = meta.loaded_info.at("meta").at("n_ctx").get<int>();
+                } else {
+                    current_ctx_size = meta.configured_ctx_size > 0 ? meta.configured_ctx_size : params.n_ctx;
+                }
+            }
+
             json status {
                 {"value",  server_model_status_to_string(meta.status)},
                 {"args",   meta.args},
@@ -2247,17 +2415,19 @@ void server_models_routes::init_routes() {
 
             json model_info = json {
                 {"id",            meta.name},
+                {"path",          meta.name},
+                {"size_bytes",    meta.file_size},
+                {"loaded",        is_loaded},
+                {"ctx_size",      current_ctx_size},
                 {"aliases",       meta.aliases},
                 {"tags",          meta.tags},
                 {"object",        "model"},    // for OAI-compat
-                {"owned_by",      "llamacpp"}, // for OAI-compat
+                {"owned_by",      "retro.cpp"},
                 {"created",       t},          // for OAI-compat
                 {"status",        status},
                 {"architecture",  meta.architecture},
                 {"source",        server_model_source_to_string(meta.source)},
                 {"can_remove",    meta.source == SERVER_MODEL_SOURCE_CACHE},
-                // {"need_download", meta.need_download},
-                // TODO: add other fields from the GGUF metadata
             };
 
             if (meta.n_ctx_train > 0) {
@@ -2345,17 +2515,29 @@ void server_models_routes::init_routes() {
         auto res = std::make_unique<server_http_res>();
         json body = json::parse(req.body);
         std::string name = json_value(body, "model", std::string());
+        if (name.empty()) {
+            res_err(res, format_error_response("model is required", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
         auto model = models.get_meta(name);
         if (!model.has_value()) {
-            res_err(res, format_error_response("model is not found", ERROR_TYPE_INVALID_REQUEST));
+            res_err(res, format_error_response("model is not found", ERROR_TYPE_NOT_FOUND));
             return res;
         }
-        if (!model->is_running() && model->status != SERVER_MODEL_STATUS_DOWNLOADING) {
-            res_err(res, format_error_response("model is not running", ERROR_TYPE_INVALID_REQUEST));
-            return res;
+        if (model->is_running() || model->status == SERVER_MODEL_STATUS_DOWNLOADING) {
+            models.unload(model->name);
+            models.wait(model->name, [&](const server_model_meta & m) {
+                if (req.should_stop && req.should_stop()) {
+                    return true;
+                }
+                return m.status == SERVER_MODEL_STATUS_UNLOADED;
+            });
         }
-        models.unload(model->name);
-        res_ok(res, {{"success", true}});
+        res_ok(res, {
+            {"success", true},
+            {"model",   model->name},
+            {"loaded",  false},
+        });
         return res;
     };
 

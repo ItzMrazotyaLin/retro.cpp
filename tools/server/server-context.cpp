@@ -5593,6 +5593,8 @@ static json get_res_model_info(const server_context_meta & meta) {
         {"aliases",  meta.model_aliases},
         {"tags",     meta.model_tags},
         {"object",   "model"},
+        {"loaded",   true},
+        {"ctx_size", meta.slot_n_ctx},
         {"architecture", server_model_architecture_json(
             meta.has_inp_image,
             meta.has_inp_audio,

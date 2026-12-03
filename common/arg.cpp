@@ -3040,7 +3040,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_TAGS"));
     add_opt(common_arg(
-        {"-m", "--model"}, "FNAME",
+        ex == LLAMA_EXAMPLE_SERVER
+            ? std::initializer_list<const char *>{"-m", "--model-file"}
+            : std::initializer_list<const char *>{"-m", "--model"},
+        "FNAME",
         ex == LLAMA_EXAMPLE_EXPORT_LORA
             ? "model path from which to load base model"
             : "model path to load",
@@ -3715,8 +3718,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS"));
     add_opt(common_arg(
-        {"--models-dir"}, "PATH",
-        "directory containing models for the router server (default: disabled)",
+        {"-md", "--models-dir"}, "PATH",
+        "directory containing models for scanning (default: models/ next to retro-server.exe)",
         [](common_params & params, const std::string & value) {
             params.models_dir = value;
         }
@@ -4346,7 +4349,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_N_GPU_LAYERS_DRAFT"));
     add_opt(common_arg(
-        {"--spec-draft-model", "-md", "--model-draft"}, "FNAME",
+        ex == LLAMA_EXAMPLE_SERVER
+            ? std::initializer_list<const char *>{"--spec-draft-model", "--model-draft"}
+            : std::initializer_list<const char *>{"--spec-draft-model", "-md", "--model-draft"},
+        "FNAME",
         "draft model for speculative decoding (default: unused)",
         [](common_params & params, const std::string & value) {
             params.speculative.draft.mparams.path = value;

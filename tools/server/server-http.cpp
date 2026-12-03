@@ -31,6 +31,7 @@ public:
     int n_threads_http = 0;
     std::mutex model_name_mtx;
     std::string model_name;
+    models_provider_t models_provider;
 };
 
 class server_http_task_queue : public httplib::TaskQueue {
@@ -202,6 +203,11 @@ struct gcp_params {
 void server_http_context::set_model_name(const std::string & name) {
     std::lock_guard<std::mutex> lock(pimpl->model_name_mtx);
     pimpl->model_name = name;
+}
+
+void server_http_context::set_models_provider(models_provider_t provider) {
+    std::lock_guard<std::mutex> lock(pimpl->model_name_mtx);
+    pimpl->models_provider = std::move(provider);
 }
 
 bool server_http_context::init(const common_params & params) {
@@ -633,14 +639,35 @@ bool server_http_context::init_listener(const common_params & params) {
             return out;
         };
 
-        auto serve_status_root = [this, html_escape](const httplib::Request & req, httplib::Response & res) {
+        auto format_size_bytes = [](uint64_t bytes) -> std::string {
+            if (bytes == 0) {
+                return "-";
+            }
+            char buf[32];
+            const double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+            if (gb >= 1.0) {
+                std::snprintf(buf, sizeof(buf), "%.2f GB", gb);
+            } else {
+                const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
+                std::snprintf(buf, sizeof(buf), "%.1f MB", mb);
+            }
+            return std::string(buf);
+        };
+
+        auto serve_status_root = [this, html_escape, format_size_bytes](const httplib::Request & req, httplib::Response & res) {
             std::string model_name;
+            models_provider_t provider;
             {
                 std::lock_guard<std::mutex> lock(pimpl->model_name_mtx);
                 model_name = pimpl->model_name;
+                provider = pimpl->models_provider;
             }
             if (model_name.empty()) {
                 model_name = "none";
+            }
+            std::vector<model_status_entry> model_list;
+            if (provider) {
+                model_list = provider();
             }
             const bool ready = is_ready.load();
             const std::string accept = ascii_lower(req.get_header_value("Accept"));
@@ -651,6 +678,16 @@ bool server_http_context::init_listener(const common_params & params) {
             res.set_header("Pragma", "no-cache");
             res.set_header("Expires", "0");
             if (wants_json) {
+                json models_arr = json::array();
+                for (const auto & m : model_list) {
+                    models_arr.push_back({
+                        {"id",         m.id},
+                        {"size_bytes", m.size_bytes},
+                        {"loaded",     m.loaded},
+                        {"ctx_size",   m.ctx_size},
+                        {"status",     m.loaded ? "loaded" : "unloaded"},
+                    });
+                }
                 res.set_content(
                     safe_json_to_str(json {
                         {"status",    ready ? "ok" : "loading"},
@@ -658,9 +695,12 @@ bool server_http_context::init_listener(const common_params & params) {
                         {"server",    RETRO_FULL_VERSION},
                         {"ready",     ready},
                         {"model",     model_name},
+                        {"models",    models_arr},
                         {"endpoints", json::array({
                             path_prefix + "/v1/chat/completions",
                             path_prefix + "/v1/models",
+                            path_prefix + "/api/models/load",
+                            path_prefix + "/api/models/unload",
                             path_prefix + "/health"
                         })}
                     }),
@@ -672,6 +712,22 @@ bool server_http_context::init_listener(const common_params & params) {
             const std::string escaped_model = html_escape(model_name);
             const std::string pfx = html_escape(path_prefix);
             const std::string refresh_meta = ready ? "" : "  <meta http-equiv=\"refresh\" content=\"2\">\n";
+            std::string models_html;
+            if (model_list.empty()) {
+                models_html = "<p class=\"muted\">No .gguf models found in models directory.</p>\n";
+            } else {
+                models_html = "    <table>\n      <tr><th>Model</th><th>Size</th><th>Status</th><th>Context</th></tr>\n";
+                for (const auto & m : model_list) {
+                    const std::string st_cls = m.loaded ? "ok" : "muted";
+                    const std::string st_txt = m.loaded ? "loaded" : "unloaded";
+                    const std::string ctx_txt = (m.loaded && m.ctx_size > 0) ? std::to_string(m.ctx_size) : "-";
+                    models_html += "      <tr><td><code>" + html_escape(m.id) + "</code></td><td>" +
+                                   html_escape(format_size_bytes(m.size_bytes)) + "</td><td><span class=\"" + st_cls + "\">" +
+                                   st_txt + "</span></td><td>" + html_escape(ctx_txt) + "</td></tr>\n";
+                }
+                models_html += "    </table>\n";
+            }
+
             std::string html =
                 "<!DOCTYPE html>\n"
                 "<html lang=\"en\">\n"
@@ -681,11 +737,14 @@ bool server_http_context::init_listener(const common_params & params) {
                 "  <title>retro.cpp API</title>\n"
                 "  <style>\n"
                 "    body { background:#111; color:#e5e5e5; font-family:Consolas,monospace; margin:40px; line-height:1.6; }\n"
-                "    .box { max-width:680px; border:1px solid #444; padding:24px; background:#181818; }\n"
+                "    .box { max-width:760px; border:1px solid #444; padding:24px; background:#181818; }\n"
                 "    h1 { margin-top:0; font-size:20px; color:#fff; }\n"
                 "    .muted { color:#999; }\n"
                 "    .ok { color:#8fbc8f; }\n"
                 "    .loading { color:#d2b48c; }\n"
+                "    table { width:100%; border-collapse:collapse; margin:8px 0 16px 0; font-size:13px; }\n"
+                "    th, td { text-align:left; border-bottom:1px solid #2e2e2e; padding:6px 8px; }\n"
+                "    th { color:#aaa; }\n"
                 "    ul { padding-left:20px; }\n"
                 "    a { color:#9cdcfe; text-decoration:none; }\n"
                 "    a:hover { text-decoration:underline; }\n"
@@ -697,11 +756,15 @@ bool server_http_context::init_listener(const common_params & params) {
                 "    <h1>retro.cpp API</h1>\n"
                 "    <p><span class=\"muted\">Version:</span> <code>" RETRO_FULL_VERSION "</code></p>\n"
                 "    <p><span class=\"muted\">Status:</span> <span class=\"" + std::string(ready ? "ok" : "loading") + "\">" + std::string(ready ? "ready" : "loading model...") + "</span></p>\n"
-                "    <p><span class=\"muted\">Active model:</span> <code>" + escaped_model + "</code></p>\n"
+                "    <p><span class=\"muted\">Mode / Active:</span> <code>" + escaped_model + "</code></p>\n"
+                "    <p class=\"muted\">Models:</p>\n" +
+                models_html +
                 "    <p class=\"muted\">Available endpoints:</p>\n"
                 "    <ul>\n"
                 "      <li><code>POST " + pfx + "/v1/chat/completions</code></li>\n"
                 "      <li><a href=\"" + pfx + "/v1/models\"><code>GET " + pfx + "/v1/models</code></a></li>\n"
+                "      <li><code>POST " + pfx + "/api/models/load</code></li>\n"
+                "      <li><code>POST " + pfx + "/api/models/unload</code></li>\n"
                 "      <li><a href=\"" + pfx + "/health\"><code>GET " + pfx + "/health</code></a></li>\n"
                 "    </ul>\n"
                 "  </div>\n"
