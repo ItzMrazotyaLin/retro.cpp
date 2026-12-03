@@ -112,6 +112,159 @@ namespace console {
         return n;
     }
 
+    struct win7_sanitizer_state {
+        bool at_line_start  = true;
+        bool held_space     = false;
+        bool stripped_emoji = false;
+    };
+
+    static win7_sanitizer_state win32_stream_state;
+
+    static bool is_win7_unsupported_bmp(uint32_t cp) {
+        if (cp == 0xFE0Eu || cp == 0xFE0Fu || cp == 0x200Du || cp == 0x20E3u) {
+            return true;
+        }
+        if (cp >= 0x2300u && cp <= 0x23FFu) {
+            return true;
+        }
+        if (cp >= 0x2600u && cp <= 0x27BFu) {
+            return true;
+        }
+        if (cp >= 0x2B00u && cp <= 0x2BFFu) {
+            return true;
+        }
+        return false;
+    }
+
+    static bool is_win7_attaching_punct(wchar_t w) {
+        switch (w) {
+            case L'.':
+            case L',':
+            case L'!':
+            case L'?':
+            case L';':
+            case L':':
+            case L')':
+            case L']':
+            case L'}':
+            case L'\x00BB':
+            case L'\x2026':
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static void sanitize_win7_wchars_stream(std::vector<wchar_t> & buf, win7_sanitizer_state & st, bool flush_end) {
+        std::vector<wchar_t> cleaned;
+        cleaned.reserve(buf.size() + 1);
+
+        const size_t n = buf.size();
+        for (size_t i = 0; i < n; ) {
+            const wchar_t w = buf[i];
+
+            // Skip all non-BMP codepoints (UTF-16 surrogate pairs >= U+10000) and orphan surrogates
+            if (w >= 0xD800 && w <= 0xDBFF) {
+                if (i + 1 < n && buf[i + 1] >= 0xDC00 && buf[i + 1] <= 0xDFFF) {
+                    st.stripped_emoji = true;
+                    i += 2;
+                    continue;
+                }
+                st.stripped_emoji = true;
+                ++i;
+                continue;
+            }
+            if (w >= 0xDC00 && w <= 0xDFFF) {
+                st.stripped_emoji = true;
+                ++i;
+                continue;
+            }
+
+            const uint32_t cp = static_cast<uint32_t>(w);
+            if (is_win7_unsupported_bmp(cp)) {
+                st.stripped_emoji = true;
+                ++i;
+                continue;
+            }
+
+            if (w == L'\n' || w == L'\r') {
+                if (st.held_space) {
+                    if (!st.stripped_emoji) {
+                        cleaned.push_back(L' ');
+                    }
+                    st.held_space = false;
+                }
+                st.stripped_emoji = false;
+                st.at_line_start  = true;
+                cleaned.push_back(w);
+                ++i;
+                continue;
+            }
+
+            if (w == L' ') {
+                if (st.at_line_start) {
+                    if (st.stripped_emoji) {
+                        // Skip single space directly after an emoji stripped at start of line
+                        st.stripped_emoji = false;
+                    } else {
+                        cleaned.push_back(L' ');
+                    }
+                } else if (st.held_space) {
+                    if (!st.stripped_emoji) {
+                        // Preserve intentional multiple spaces when no emoji was stripped
+                        cleaned.push_back(L' ');
+                    }
+                    // Keep one space held (collapsing duplicate space around stripped emoji)
+                } else {
+                    st.held_space = true;
+                }
+                ++i;
+                continue;
+            }
+
+            if (w == L'\t') {
+                if (st.held_space) {
+                    if (!st.stripped_emoji) {
+                        cleaned.push_back(L' ');
+                    }
+                    st.held_space = false;
+                }
+                st.stripped_emoji = false;
+                cleaned.push_back(w);
+                ++i;
+                continue;
+            }
+
+            if (st.held_space) {
+                if (!(st.stripped_emoji && is_win7_attaching_punct(w))) {
+                    cleaned.push_back(L' ');
+                }
+                st.held_space = false;
+            }
+            st.stripped_emoji = false;
+            st.at_line_start  = false;
+            cleaned.push_back(w);
+            ++i;
+        }
+
+        if (flush_end) {
+            if (st.held_space) {
+                if (!st.stripped_emoji) {
+                    cleaned.push_back(L' ');
+                }
+                st.held_space = false;
+            }
+            st.stripped_emoji = false;
+        }
+
+        buf.swap(cleaned);
+    }
+
+    void sanitize_win7_wchars(std::vector<wchar_t> & buf) {
+        win7_sanitizer_state st;
+        sanitize_win7_wchars_stream(buf, st, true);
+    }
+
     static void win32_write_wchars(HANDLE hOut, const wchar_t * wdata, size_t wlen) {
         // Chunk writes for Windows 7 conhost.exe (WriteConsoleW has a ~64KB heap buffer limit)
         constexpr size_t MAX_CHUNK = 4096;
@@ -135,6 +288,14 @@ namespace console {
             win32_utf8_pending.append(data, len);
         }
         if (win32_utf8_pending.empty()) {
+            if (flush_incomplete && win32_has_console && hConsole != nullptr && win32_stream_state.held_space) {
+                if (!win32_stream_state.stripped_emoji) {
+                    const wchar_t sp = L' ';
+                    win32_write_wchars(hConsole, &sp, 1);
+                }
+                win32_stream_state.held_space     = false;
+                win32_stream_state.stripped_emoji = false;
+            }
             return;
         }
         const size_t send_len = flush_incomplete ? win32_utf8_pending.size() : utf8_complete_prefix_len(win32_utf8_pending);
@@ -147,7 +308,10 @@ namespace console {
             if (wlen > 0) {
                 std::vector<wchar_t> wbuf(static_cast<size_t>(wlen));
                 MultiByteToWideChar(CP_UTF8, 0, win32_utf8_pending.data(), static_cast<int>(send_len), wbuf.data(), wlen);
-                win32_write_wchars(hConsole, wbuf.data(), static_cast<size_t>(wlen));
+                sanitize_win7_wchars_stream(wbuf, win32_stream_state, flush_incomplete);
+                if (!wbuf.empty()) {
+                    win32_write_wchars(hConsole, wbuf.data(), wbuf.size());
+                }
             } else {
                 fwrite(win32_utf8_pending.data(), 1, send_len, out);
                 fflush(out);
@@ -254,6 +418,7 @@ namespace console {
         SetConsoleCP(CP_UTF8);
 
         DWORD dwMode = 0;
+        win32_stream_state = win7_sanitizer_state{};
         win32_has_console = false;
         hConsole = nullptr;
         HANDLE hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);

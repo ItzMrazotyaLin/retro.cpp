@@ -43,4 +43,8 @@ namespace console {
     void error(const char * fmt, ...);
 
     void flush();
+
+#if defined(_WIN32)
+    void sanitize_win7_wchars(std::vector<wchar_t> & buf);
+#endif
 }

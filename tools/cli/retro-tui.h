@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.h"
+#include "console.h"
 #include "llama.h"
 #include "retro_version.h"
 
@@ -503,8 +504,11 @@ public:
             if (wlen > 0) {
                 std::vector<wchar_t> wbuf(static_cast<size_t>(wlen));
                 MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), wbuf.data(), wlen);
-                DWORD written = 0;
-                WriteConsoleW(h_out_, wbuf.data(), static_cast<DWORD>(wlen), &written, nullptr);
+                console::sanitize_win7_wchars(wbuf);
+                if (!wbuf.empty()) {
+                    DWORD written = 0;
+                    WriteConsoleW(h_out_, wbuf.data(), static_cast<DWORD>(wbuf.size()), &written, nullptr);
+                }
                 return;
             }
         }
