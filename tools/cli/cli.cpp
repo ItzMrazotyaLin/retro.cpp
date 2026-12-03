@@ -7,6 +7,7 @@
 
 #include <signal.h>
 #include <stdlib.h>
+#include <cstring>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -51,11 +52,36 @@ static void signal_handler(int) {
 }
 #endif
 
+static void print_retro_cli_help() {
+    printf("%s - Native Windows 7 CLI\n", RETRO_FULL_VERSION);
+    printf("Usage: retro.exe [options]\n\n");
+    printf("  [CORE] -m, --model <path>    Path to GGUF model (interactive picker if omitted)\n");
+    printf("  [CORE] -c, --ctx-size <n>    Context window size in tokens (0 = from model)\n");
+    printf("  [CORE] -t, --threads <n>     CPU threads for generation\n");
+    printf("  [CORE] -p, --prompt <text>   Run single prompt and exit (non-interactive)\n");
+    printf("  [CORE] --temp <val>          Sampling temperature\n");
+    printf("  [CORE] --version             Show version information and exit\n");
+    printf("  [CORE] -h, --help            Show this help message and exit\n\n");
+    printf("Note: Other advanced ggml flags (e.g. -ngl, -b, --top-p) are also supported,\n");
+    printf("      but hidden here for brevity.\n");
+}
+
 // satisfies -Wmissing-declarations
 int llama_cli(int argc, char ** argv);
 
 int llama_cli(int argc, char ** argv) {
     retro_tui::init_console();
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--") == 0) {
+            break;
+        }
+        if (std::strcmp(argv[i], "-h") == 0 || std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "--usage") == 0) {
+            print_retro_cli_help();
+            fflush(stdout);
+            return 0;
+        }
+    }
 
 #if defined(_WIN32)
     auto console_ctrl_handler = +[](DWORD ctrl_type) -> BOOL {

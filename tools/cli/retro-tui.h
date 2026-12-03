@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -389,8 +390,10 @@ public:
         h_out_ = GetStdHandle(STD_OUTPUT_HANDLE);
         h_in_  = GetStdHandle(STD_INPUT_HANDLE);
         DWORD mode = 0;
-        has_out_ = (h_out_ != INVALID_HANDLE_VALUE && h_out_ != nullptr && GetConsoleMode(h_out_, &mode));
-        has_in_  = (h_in_  != INVALID_HANDLE_VALUE && h_in_  != nullptr && GetConsoleMode(h_in_,  &mode));
+        has_out_ = (h_out_ != INVALID_HANDLE_VALUE && h_out_ != nullptr &&
+                    GetFileType(h_out_) == FILE_TYPE_CHAR && GetConsoleMode(h_out_, &mode));
+        has_in_  = (h_in_  != INVALID_HANDLE_VALUE && h_in_  != nullptr &&
+                    GetFileType(h_in_)  == FILE_TYPE_CHAR && GetConsoleMode(h_in_,  &mode));
         if (has_out_) {
             CONSOLE_SCREEN_BUFFER_INFO csbi = {};
             if (GetConsoleScreenBufferInfo(h_out_, &csbi)) {
@@ -587,11 +590,53 @@ private:
 
 #endif // _WIN32
 
+inline void ensure_win7_truetype_font() {
+#if defined(_WIN32)
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (hOut == INVALID_HANDLE_VALUE || hOut == nullptr ||
+            GetFileType(hOut) != FILE_TYPE_CHAR || !GetConsoleMode(hOut, &mode)) {
+        return;
+    }
+
+    CONSOLE_FONT_INFOEX cfi{};
+    cfi.cbSize = sizeof(cfi);
+    SHORT target_height = 16;
+    bool need_switch = true;
+    if (GetCurrentConsoleFontEx(hOut, FALSE, &cfi)) {
+        if (cfi.dwFontSize.Y >= 12 && cfi.dwFontSize.Y <= 28) {
+            target_height = cfi.dwFontSize.Y;
+        }
+        const bool is_truetype = (cfi.FontFamily & TMPF_TRUETYPE) != 0;
+        const bool supports_cyrillic =
+            (_wcsicmp(cfi.FaceName, L"Lucida Console") == 0) ||
+            (_wcsicmp(cfi.FaceName, L"Consolas") == 0);
+        if (is_truetype && supports_cyrillic) {
+            need_switch = false;
+        }
+    }
+
+    if (need_switch) {
+        CONSOLE_FONT_INFOEX next{};
+        next.cbSize = sizeof(next);
+        next.nFont = 0;
+        next.dwFontSize.X = 0;
+        next.dwFontSize.Y = target_height;
+        next.FontFamily = FF_DONTCARE;
+        next.FontWeight = FW_NORMAL;
+        std::wcsncpy(next.FaceName, L"Lucida Console", LF_FACESIZE - 1);
+        next.FaceName[LF_FACESIZE - 1] = L'\0';
+        SetCurrentConsoleFontEx(hOut, FALSE, &next);
+    }
+#endif
+}
+
 inline void init_console() {
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
     SetConsoleTitleW(L"retro.cpp CLI");
+    ensure_win7_truetype_font();
 #endif
 }
 

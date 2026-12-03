@@ -647,12 +647,14 @@ bool server_http_context::init_listener(const common_params & params) {
             const bool wants_json = accept.find("application/json") != std::string::npos &&
                                     accept.find("text/html") == std::string::npos;
 
-            res.set_header("Cache-Control", "no-cache");
+            res.set_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+            res.set_header("Pragma", "no-cache");
+            res.set_header("Expires", "0");
             if (wants_json) {
                 res.set_content(
                     safe_json_to_str(json {
                         {"status",    ready ? "ok" : "loading"},
-                        {"message",   std::string(RETRO_FULL_VERSION) + " API Server is running"},
+                        {"message",   "retro.cpp API is running"},
                         {"server",    RETRO_FULL_VERSION},
                         {"ready",     ready},
                         {"model",     model_name},
@@ -669,12 +671,14 @@ bool server_http_context::init_listener(const common_params & params) {
 
             const std::string escaped_model = html_escape(model_name);
             const std::string pfx = html_escape(path_prefix);
+            const std::string refresh_meta = ready ? "" : "  <meta http-equiv=\"refresh\" content=\"2\">\n";
             std::string html =
                 "<!DOCTYPE html>\n"
                 "<html lang=\"en\">\n"
                 "<head>\n"
-                "  <meta charset=\"utf-8\">\n"
-                "  <title>" RETRO_FULL_VERSION " API Server</title>\n"
+                "  <meta charset=\"utf-8\">\n" +
+                refresh_meta +
+                "  <title>retro.cpp API</title>\n"
                 "  <style>\n"
                 "    body { background:#111; color:#e5e5e5; font-family:Consolas,monospace; margin:40px; line-height:1.6; }\n"
                 "    .box { max-width:680px; border:1px solid #444; padding:24px; background:#181818; }\n"
@@ -690,7 +694,8 @@ bool server_http_context::init_listener(const common_params & params) {
                 "</head>\n"
                 "<body>\n"
                 "  <div class=\"box\">\n"
-                "    <h1>" RETRO_FULL_VERSION " API Server is running</h1>\n"
+                "    <h1>retro.cpp API</h1>\n"
+                "    <p><span class=\"muted\">Version:</span> <code>" RETRO_FULL_VERSION "</code></p>\n"
                 "    <p><span class=\"muted\">Status:</span> <span class=\"" + std::string(ready ? "ok" : "loading") + "\">" + std::string(ready ? "ready" : "loading model...") + "</span></p>\n"
                 "    <p><span class=\"muted\">Active model:</span> <code>" + escaped_model + "</code></p>\n"
                 "    <p class=\"muted\">Available endpoints:</p>\n"

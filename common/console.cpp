@@ -76,7 +76,9 @@ namespace console {
 
 #if defined (_WIN32)
     static void*        hConsole = nullptr;
+    static void*        hConsoleIn = INVALID_HANDLE_VALUE;
     static bool         win32_has_console = false;
+    static bool         win32_stdin_is_console = false;
     static WORD         initial_win32_attrs = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;
     static std::mutex   win32_out_mtx;
     static std::string  win32_utf8_pending;
@@ -97,17 +99,35 @@ namespace console {
         }
         const unsigned char lead = static_cast<unsigned char>(buf[pos]);
         size_t expected = 1;
-        if ((lead & 0xE0u) == 0xC0u) {
+        if ((lead & 0xE0u) == 0xC0u && lead >= 0xC2u) {
             expected = 2;
         } else if ((lead & 0xF0u) == 0xE0u) {
             expected = 3;
-        } else if ((lead & 0xF8u) == 0xF0u) {
+        } else if ((lead & 0xF8u) == 0xF0u && lead <= 0xF4u) {
             expected = 4;
         }
         if ((n - pos) < expected) {
             return pos;
         }
         return n;
+    }
+
+    static void win32_write_wchars(HANDLE hOut, const wchar_t * wdata, size_t wlen) {
+        // Chunk writes for Windows 7 conhost.exe (WriteConsoleW has a ~64KB heap buffer limit)
+        constexpr size_t MAX_CHUNK = 4096;
+        size_t offset = 0;
+        while (offset < wlen) {
+            size_t chunk = std::min(MAX_CHUNK, wlen - offset);
+            if (offset + chunk < wlen && chunk > 1) {
+                const wchar_t last_w = wdata[offset + chunk - 1];
+                if (last_w >= 0xD800 && last_w <= 0xDBFF) {
+                    --chunk; // do not split a UTF-16 surrogate pair
+                }
+            }
+            DWORD written = 0;
+            WriteConsoleW(hOut, wdata + offset, static_cast<DWORD>(chunk), &written, nullptr);
+            offset += chunk;
+        }
     }
 
     static void win32_write_utf8_locked(const char * data, size_t len, bool flush_incomplete) {
@@ -127,8 +147,7 @@ namespace console {
             if (wlen > 0) {
                 std::vector<wchar_t> wbuf(static_cast<size_t>(wlen));
                 MultiByteToWideChar(CP_UTF8, 0, win32_utf8_pending.data(), static_cast<int>(send_len), wbuf.data(), wlen);
-                DWORD written = 0;
-                WriteConsoleW(hConsole, wbuf.data(), static_cast<DWORD>(wlen), &written, nullptr);
+                win32_write_wchars(hConsole, wbuf.data(), static_cast<size_t>(wlen));
             } else {
                 fwrite(win32_utf8_pending.data(), 1, send_len, out);
                 fflush(out);
@@ -152,12 +171,54 @@ namespace console {
         console_write_bytes(&ch, 1);
     }
 
-    static void console_flush_pending() {
+    static void console_flush_pending(bool flush_incomplete = false) {
         if (win32_has_console) {
             std::lock_guard<std::mutex> lock(win32_out_mtx);
-            win32_write_utf8_locked(nullptr, 0, true);
+            win32_write_utf8_locked(nullptr, 0, flush_incomplete);
         }
         fflush(out);
+    }
+
+    static bool win32_read_console_line(std::string & line) {
+        line.clear();
+        if (hConsoleIn == INVALID_HANDLE_VALUE || hConsoleIn == nullptr) {
+            return false;
+        }
+        std::wstring wline;
+        wchar_t wbuf[1024];
+        while (true) {
+            DWORD read_count = 0;
+            if (!ReadConsoleW(hConsoleIn, wbuf, static_cast<DWORD>(sizeof(wbuf) / sizeof(wbuf[0])), &read_count, nullptr)) {
+                return false;
+            }
+            if (read_count == 0) {
+                if (wline.empty()) {
+                    return false;
+                }
+                break;
+            }
+            if (wline.empty() && wbuf[0] == 0x001A) {
+                return false;
+            }
+            bool done = false;
+            for (DWORD i = 0; i < read_count; ++i) {
+                if (wbuf[i] == L'\n' || wbuf[i] == 0x001A) {
+                    wline.append(wbuf, i);
+                    done = true;
+                    break;
+                }
+            }
+            if (!done) {
+                wline.append(wbuf, read_count);
+                continue;
+            }
+            break;
+        }
+        while (!wline.empty() && (wline.back() == L'\r' || wline.back() == L'\n')) {
+            wline.pop_back();
+        }
+        line = wstring_to_utf8(wline);
+        return true;
     }
 #else
     static FILE*        tty              = nullptr;
@@ -194,19 +255,13 @@ namespace console {
 
         DWORD dwMode = 0;
         win32_has_console = false;
-        hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (hConsole == INVALID_HANDLE_VALUE || !GetConsoleMode(hConsole, &dwMode)) {
-            hConsole = GetStdHandle(STD_ERROR_HANDLE);
-            if (hConsole != INVALID_HANDLE_VALUE && GetConsoleMode(hConsole, &dwMode)) {
-                win32_has_console = true;
-            } else {
-                hConsole = nullptr;
-                simple_io = true;
-            }
-        } else {
+        hConsole = nullptr;
+        HANDLE hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hStdOut != INVALID_HANDLE_VALUE && hStdOut != nullptr &&
+                GetFileType(hStdOut) == FILE_TYPE_CHAR &&
+                GetConsoleMode(hStdOut, &dwMode)) {
+            hConsole = hStdOut;
             win32_has_console = true;
-        }
-        if (win32_has_console && hConsole) {
             CONSOLE_SCREEN_BUFFER_INFO csbi{};
             if (GetConsoleScreenBufferInfo(hConsole, &csbi)) {
                 initial_win32_attrs = csbi.wAttributes;
@@ -216,23 +271,19 @@ namespace console {
                 SetConsoleMode(hConsole, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
             }
         }
-        HANDLE hConIn = GetStdHandle(STD_INPUT_HANDLE);
-        if (hConIn != INVALID_HANDLE_VALUE && GetConsoleMode(hConIn, &dwMode)) {
-            // Set console input codepage to UTF16
-            _setmode(_fileno(stdin), _O_WTEXT);
 
-            // Set ICANON (ENABLE_LINE_INPUT) and ECHO (ENABLE_ECHO_INPUT)
-            if (simple_io) {
-                dwMode |= ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
-            } else {
-                dwMode &= ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
-            }
-            if (!SetConsoleMode(hConIn, dwMode)) {
-                simple_io = true;
-            }
-        }
-        if (simple_io) {
-            _setmode(_fileno(stdin), _O_U8TEXT);
+        HANDLE hConIn = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD dwInMode = 0;
+        win32_stdin_is_console = (hConIn != INVALID_HANDLE_VALUE && hConIn != nullptr &&
+                                  GetFileType(hConIn) == FILE_TYPE_CHAR &&
+                                  GetConsoleMode(hConIn, &dwInMode));
+        hConsoleIn = win32_stdin_is_console ? hConIn : INVALID_HANDLE_VALUE;
+        if (win32_stdin_is_console) {
+            // Keep native line-edited Unicode input enabled for ReadConsoleW
+            dwInMode |= ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT;
+            SetConsoleMode(hConIn, dwInMode);
+        } else {
+            simple_io = true;
         }
 #else
         // POSIX-specific console initialization
@@ -256,7 +307,8 @@ namespace console {
     }
 
     void cleanup() {
-        // Reset console display
+        // Flush any remaining output and reset console display
+        console_flush_pending(true);
         set_display(DISPLAY_TYPE_RESET);
 
 #if !defined(_WIN32)
@@ -280,7 +332,7 @@ namespace console {
     void set_display(display_type display) {
         if (advanced_display && current_display != display) {
             common_log_flush(common_log_main());
-            console_flush_pending();
+            console_flush_pending(true);
 #if defined(_WIN32)
             if (win32_has_console && hConsole != nullptr) {
                 const WORD bg = initial_win32_attrs & 0x00F0;
@@ -1189,14 +1241,22 @@ namespace console {
 
     static bool readline_simple(std::string & line, bool multiline_input) {
 #if defined(_WIN32)
-        std::wstring wline;
-        if (!std::getline(std::wcin, wline)) {
-            // Input stream is bad or EOF received
-            line.clear();
-            return false;
+        console_flush_pending(true);
+        if (win32_stdin_is_console) {
+            if (!win32_read_console_line(line)) {
+                line.clear();
+                return false;
+            }
+        } else {
+            if (!std::getline(std::cin, line)) {
+                // Input stream is bad or EOF received
+                line.clear();
+                return false;
+            }
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
         }
-
-        line = wstring_to_utf8(wline);
 #else
         if (!std::getline(std::cin, line)) {
             // Input stream is bad or EOF received
@@ -1222,10 +1282,14 @@ namespace console {
     }
 
     bool readline(std::string & line, bool multiline_input) {
+#if defined(_WIN32)
+        return readline_simple(line, multiline_input);
+#else
         if (simple_io) {
             return readline_simple(line, multiline_input);
         }
         return readline_advanced(line, multiline_input);
+#endif
     }
 
     void set_completion_callback(completion_callback cb) {

@@ -12,11 +12,16 @@
 #include "fit.h"
 #include "llama.h"
 #include "log.h"
+#include "retro_version.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <clocale>
+#include <cstdio>
+#include <cstring>
 #include <exception>
+#include <filesystem>
 #include <mutex>
 #include <signal.h>
 #include <thread> // for std::thread::hardware_concurrency
@@ -278,7 +283,7 @@ static bool server_setup_features(
     };
 
     if (params.cors_origins == "*" && params.api_keys.empty()) {
-        SRV_WRN("%s", "security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)\n");
+        SRV_WRN("%s", "security: no API key is set and CORS allows all origins (local mode)\n");
     }
 
     // tools can run shell commands: do not expose them to the network without auth
@@ -787,7 +792,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
         }
         switch (state) {
             case SERVER_STATE_LOADING:  notify_status(SERVER_MODEL_STATUS_LOADING, {{"progress", payload}}); break;
-            case SERVER_STATE_READY:    notify_status(SERVER_MODEL_STATUS_LOADED);                           break; // wakeup from sleeping
+            case SERVER_STATE_READY:    ctx_http.is_ready.store(true); notify_status(SERVER_MODEL_STATUS_LOADED); break; // wakeup from sleeping
             case SERVER_STATE_SLEEPING: notify_status(SERVER_MODEL_STATUS_SLEEPING);                         break;
             default:                                                                                         break;
         }
@@ -927,12 +932,172 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
     GGML_ABORT("invalid server role");
 }
 
+static void print_retro_server_help() {
+    printf("%s - Native Windows 7 API Server\n", RETRO_FULL_VERSION);
+    printf("Usage: retro-server.exe [options]\n\n");
+    printf("  [CORE] -m, --model <path>    Path to GGUF model (lists models/ if omitted)\n");
+    printf("  [CORE] --host <ip>           Bind IP address (default: 127.0.0.1)\n");
+    printf("  [CORE] --port <num>          Listen port (default: 9931)\n");
+    printf("  [CORE] -c, --ctx-size <n>    Context window size in tokens (0 = from model)\n");
+    printf("  [CORE] -t, --threads <n>     CPU threads for generation\n");
+    printf("  [CORE] --api-key <key>       Require Bearer API key for requests\n");
+    printf("  [CORE] --version             Show version information and exit\n");
+    printf("  [CORE] -h, --help            Show this help message and exit\n\n");
+    printf("Note: Other advanced ggml flags (e.g. --models-dir, -np) are also supported,\n");
+    printf("      but hidden here for brevity.\n");
+}
+
+static std::string retro_path_to_utf8(const std::filesystem::path & p) {
+    auto u8 = p.u8string();
+    return std::string(u8.begin(), u8.end());
+}
+
+static std::string retro_ascii_lower(std::string s) {
+    for (char & c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+static bool retro_is_auxiliary_gguf(const std::string & lower_name) {
+    return lower_name.find("mmproj") != std::string::npos
+        || lower_name.find("vocab") != std::string::npos
+        || lower_name.find("draft") != std::string::npos;
+}
+
+struct retro_local_model_info {
+    std::string rel_path;
+    uint64_t size_bytes = 0;
+};
+
+static std::string retro_format_size(uint64_t bytes) {
+    char buf[32];
+    const double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+    if (gb >= 1.0) {
+        std::snprintf(buf, sizeof(buf), "%.2f GB", gb);
+    } else {
+        const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
+        std::snprintf(buf, sizeof(buf), "%.1f MB", mb);
+    }
+    return std::string(buf);
+}
+
+static void retro_server_print_utf8(const std::string & text) {
+#if defined(_WIN32)
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (hOut != INVALID_HANDLE_VALUE && hOut != nullptr &&
+            GetFileType(hOut) == FILE_TYPE_CHAR && GetConsoleMode(hOut, &mode)) {
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+        if (wlen > 0) {
+            std::vector<wchar_t> wbuf(static_cast<size_t>(wlen));
+            MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wbuf.data(), wlen);
+            DWORD written = 0;
+            WriteConsoleW(hOut, wbuf.data(), static_cast<DWORD>(wlen), &written, nullptr);
+            return;
+        }
+    }
+#endif
+    std::fwrite(text.data(), 1, text.size(), stdout);
+    std::fflush(stdout);
+}
+
+static int retro_server_list_local_models_and_exit() {
+    std::filesystem::path exe_dir;
+    try {
+        exe_dir = get_server_exec_path().parent_path();
+    } catch (const std::exception & e) {
+        retro_server_print_utf8(std::string(RETRO_FULL_VERSION) + " - Native Windows 7 API Server\n");
+        retro_server_print_utf8(std::string("Error: failed to resolve executable directory: ") + e.what() + "\n");
+        return 1;
+    }
+
+    const std::filesystem::path models_dir = exe_dir / "models";
+    const std::string models_dir_utf8 = retro_path_to_utf8(models_dir);
+
+    std::string out;
+    out += std::string(RETRO_FULL_VERSION) + " - Native Windows 7 API Server\n";
+    out += "No model specified (-m / --model).\n\n";
+
+    std::error_code ec;
+    if (!std::filesystem::exists(models_dir, ec) || !std::filesystem::is_directory(models_dir, ec)) {
+        out += "Local models folder was not found:\n  " + models_dir_utf8 + "\n\n";
+        out += "Place .gguf model files into 'models\\' next to retro-server.exe and launch:\n";
+        out += "Usage: retro-server.exe -m models\\<filename>.gguf\n";
+        retro_server_print_utf8(out);
+        return 0;
+    }
+
+    std::vector<retro_local_model_info> found_models;
+    for (const auto & entry : std::filesystem::recursive_directory_iterator(
+             models_dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        std::error_code fec;
+        if (!entry.is_regular_file(fec)) {
+            continue;
+        }
+        const std::string fname = retro_path_to_utf8(entry.path().filename());
+        const std::string lower = retro_ascii_lower(fname);
+        if (!string_ends_with(lower, ".gguf") || retro_is_auxiliary_gguf(lower)) {
+            continue;
+        }
+        std::error_code rec;
+        std::filesystem::path rel = std::filesystem::relative(entry.path(), models_dir, rec);
+        std::string rel_utf8 = rec ? fname : retro_path_to_utf8(rel);
+#if defined(_WIN32)
+        std::replace(rel_utf8.begin(), rel_utf8.end(), '/', '\\');
+#endif
+        uint64_t sz = std::filesystem::file_size(entry.path(), fec);
+        if (fec) {
+            sz = 0;
+        }
+        found_models.push_back({ std::move(rel_utf8), sz });
+    }
+
+    std::sort(found_models.begin(), found_models.end(),
+              [](const retro_local_model_info & a, const retro_local_model_info & b) {
+                  return retro_ascii_lower(a.rel_path) < retro_ascii_lower(b.rel_path);
+              });
+
+    if (found_models.empty()) {
+        out += "Folder '" + models_dir_utf8 + "' is empty (no .gguf models found).\n\n";
+        out += "Place .gguf model files into 'models\\' next to retro-server.exe and launch:\n";
+        out += "Usage: retro-server.exe -m models\\<filename>.gguf\n";
+        retro_server_print_utf8(out);
+        return 0;
+    }
+
+    out += "Available models in 'models\\':\n";
+    for (size_t i = 0; i < found_models.size(); ++i) {
+        char idx[32];
+        std::snprintf(idx, sizeof(idx), "  %2zu. ", i + 1);
+        out += idx + found_models[i].rel_path + " (" + retro_format_size(found_models[i].size_bytes) + ")\n";
+    }
+    out += "\nUsage: retro-server.exe -m models\\" + found_models[0].rel_path + "\n";
+    retro_server_print_utf8(out);
+    return 0;
+}
+
 int llama_server(int argc, char ** argv) {
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
     SetConsoleTitleW(L"retro.cpp Server");
 #endif
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--") == 0) {
+            break;
+        }
+        if (std::strcmp(argv[i], "-h") == 0 || std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "--usage") == 0) {
+            print_retro_server_help();
+            fflush(stdout);
+            return 0;
+        }
+    }
+
     server_role role;
 
     std::setlocale(LC_NUMERIC, "C");
@@ -951,12 +1116,23 @@ int llama_server(int argc, char ** argv) {
         return 1;
     }
 
+    const bool has_explicit_model = !params.model.path.empty()
+                                 || !params.model.url.empty()
+                                 || !params.model.hf_repo.empty()
+                                 || !params.model.docker_repo.empty()
+                                 || !params.models_dir.empty()
+                                 || !params.models_preset.empty()
+                                 || !params.models_preset_hf.empty();
+    if (!role.is_managed_by_router() && !has_explicit_model) {
+        return retro_server_list_local_models_and_exit();
+    }
+
     server_install_signal_handlers();
 
     // start the stream session manager GC after CLI parsing so --version/--help exit cleanly without spawning threads
     server_stream_session_manager_start();
 
-    SRV_INF("%s", "initializing ...\n");
+    LOG_INF("srv  %12s: initializing ...\n", "retro_server");
 
     llama_backend_init();
     llama_numa_init(params.numa);
