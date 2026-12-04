@@ -1434,10 +1434,35 @@ static void common_batch_set_zero_state(common_batch & batch, const llama_model 
     }
 }
 
+void common_resolve_gpu_default(common_params & params) {
+    if (!params.n_gpu_layers_auto || params.n_gpu_layers == 0) {
+        return;
+    }
+    if (!llama_supports_gpu_offload()) {
+        LOG_INF("%s", "no Vulkan GPU device available, using CPU mode (-ngl 0)\n");
+        params.n_gpu_layers = 0;
+        params.n_gpu_layers_auto = false;
+    }
+}
+
 common_init_result_ptr common_init_from_params(common_params & params, bool model_only) {
+    common_resolve_gpu_default(params);
+
     common_init_result_ptr res(new common_init_result(params, model_only));
 
     llama_model * model = res->model();
+    llama_context * lctx = model_only ? nullptr : res->context();
+
+    if ((model == NULL || (!model_only && lctx == NULL)) && params.n_gpu_layers_auto && params.n_gpu_layers != 0) {
+        COM_WRN("%s", "Vulkan GPU allocation failed (insufficient VRAM or unsupported device); falling back to CPU mode (-ngl 0)\n");
+        res.reset();
+        params.n_gpu_layers = 0;
+        params.n_gpu_layers_auto = false;
+        res.reset(new common_init_result(params, model_only));
+        model = res->model();
+        lctx  = model_only ? nullptr : res->context();
+    }
+
     if (model == NULL) {
         COM_ERR("failed to load model '%s'\n", params.model.path.c_str());
         return res;
@@ -1447,7 +1472,6 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         return res;
     }
 
-    llama_context * lctx = res->context();
     if (lctx == NULL) {
         COM_ERR("failed to create context with model '%s'\n", params.model.path.c_str());
         return res;

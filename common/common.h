@@ -499,7 +499,8 @@ struct common_params {
     // offload params
     std::vector<ggml_backend_dev_t> devices; // devices to use for offloading
 
-    int32_t n_gpu_layers       = 0;     // number of layers to store in VRAM (0 = CPU by default on Win7), -1 is auto, <= -2 is all
+    int32_t n_gpu_layers       = -2;    // number of layers to store in VRAM (-2 = all / auto Vulkan GPU when available), -1 is auto, 0 is CPU
+    bool    n_gpu_layers_auto  = true;  // true if neither -ngl/--gpu-layers nor --cpu was explicitly set
     int32_t main_gpu           = 0;     // the GPU that is used for scratch and small tensors
     float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs
     bool    fit_params         = true;  // whether to fit unset model/context parameters to free device memory
@@ -1039,6 +1040,7 @@ private:
 
 using common_init_result_ptr = std::unique_ptr<common_init_result>;
 
+void common_resolve_gpu_default(common_params & params);
 common_init_result_ptr common_init_from_params(common_params & params, bool model_only = false);
 
 struct llama_model_params   common_model_params_to_llama  (      common_params & params);

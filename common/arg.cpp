@@ -1168,27 +1168,35 @@ static std::vector<ggml_backend_dev_t> parse_device_list(const std::string & val
 
 void common_print_available_devices() {
     constexpr size_t MiB = 1024 * 1024;
-    std::vector<ggml_backend_dev_t> devices;
+    std::vector<ggml_backend_dev_t> gpu_devices;
+    std::vector<ggml_backend_dev_t> cpu_devices;
 
     ggml_backend_load_all();
 
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         auto * dev = ggml_backend_dev_get(i);
-        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-            devices.push_back(dev);
+        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            cpu_devices.push_back(dev);
+        } else {
+            gpu_devices.push_back(dev);
         }
     }
     printf("Available devices:\n");
 
-    if (devices.empty()) {
-        printf("  (none)\n");
-        return;
-    }
-    for (auto * dev : devices) {
+    for (auto * dev : gpu_devices) {
         size_t free, total;
         ggml_backend_dev_memory(dev, &free, &total);
         printf("  %s: %s (%zu MiB, %zu MiB free)\n", ggml_backend_dev_name(dev), ggml_backend_dev_description(dev), total / MiB, free / MiB);
     }
+    if (gpu_devices.empty()) {
+        printf("  (no GPU / Vulkan device available - will use CPU mode)\n");
+    }
+    for (auto * dev : cpu_devices) {
+        size_t free, total;
+        ggml_backend_dev_memory(dev, &free, &total);
+        printf("  %s: %s (%zu MiB, %zu MiB free)\n", ggml_backend_dev_name(dev), ggml_backend_dev_description(dev), total / MiB, free / MiB);
+    }
+    fflush(stdout);
 }
 
 static void add_rpc_devices(const std::string & servers) {
@@ -2793,8 +2801,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_N_CPU_FFN"));
     add_opt(common_arg(
+        {"--cpu"},
+        "force CPU-only inference (alias for -ngl 0; disables GPU offloading)",
+        [](common_params & params) {
+            params.n_gpu_layers = 0;
+            params.n_gpu_layers_auto = false;
+            params.mmproj_use_gpu = false;
+        }
+    ).set_env("LLAMA_ARG_CPU_ONLY"));
+    add_opt(common_arg(
         {"-ngl", "--gpu-layers", "--n-gpu-layers"}, "N",
-        string_format("max. number of layers to store in VRAM, either an exact number, 'auto', or 'all' (default: %s)",
+        string_format("max. number of layers to store in VRAM, either an exact number, 'auto', or 'all' (default: %s when Vulkan GPU is available, otherwise 0)",
             params.n_gpu_layers == -1 ? "auto" : (params.n_gpu_layers < 0 ? "all" : std::to_string(params.n_gpu_layers).c_str())),
         [](common_params & params, const std::string & value) {
             if (value == "auto") {
@@ -2804,7 +2821,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             } else {
                 params.n_gpu_layers = std::stoi(value);
             }
-            if (!llama_supports_gpu_offload()) {
+            params.n_gpu_layers_auto = false;
+            if (params.n_gpu_layers != 0 && !llama_supports_gpu_offload()) {
                 fprintf(stderr, "warning: no usable GPU found, --gpu-layers option will be ignored\n");
                 fprintf(stderr, "warning: one possible reason is that llama.cpp was compiled without GPU support\n");
                 fprintf(stderr, "warning: consult docs/build.md for compilation instructions\n");

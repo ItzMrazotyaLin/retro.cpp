@@ -3,10 +3,10 @@
 <div align="center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?labelColor=%232e34b0&color=%23565cd1)](LICENSE)
-![Static Badge](https://img.shields.io/badge/version-v0.1_build_07-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
+![Static Badge](https://img.shields.io/badge/version-v0.1_build_08-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
 ![GitHub last commit](https://img.shields.io/github/last-commit/ItzMrazotyaLin/retro.cpp?display_timestamp=committer&label=Last%20commit&labelColor=2e34b0&color=565cd1)
 
-#### LLM inference for Windows 7, based on llama.cpp
+<!-- #### LLM inference for Windows 7, based on llama.cpp -->
 </div>
 
 **Native local LLM inference (GGUF) for clean Windows 7 SP1 x64** - zero UCRT, no KB2999226 update required, and no external compiler runtime DLLs.
@@ -24,9 +24,10 @@
   - Embeds a single clean Windows resource & application manifest declaring Windows 7 compatibility (`{35138b9a-5d96-4fbd-8e2d-a2440225f93a}`).
 - **Dynamic CPU backend dispatch (`GGML_CPU_ALL_VARIANTS=ON`)**:
   - Automatically detects hardware CPUID capabilities **and** OS `XSAVE`/`XCR0` support at runtime, loading the fastest safe backend DLL (`x64`, `SSE4.2`, `AVX`, `AVX2`, etc.) while preventing `0xC000001D` illegal-instruction crashes on Windows 7 SP1.
-- **Optional Vulkan GPU acceleration (`GGML_VULKAN=ON`)**:
-  - Builds `ggml-vulkan.dll` with runtime dynamic loading of `vulkan-1.dll` (no hard PE import dependency) and automatic graceful fallback to CPU mode on systems without a Vulkan driver.
-  - Offload model layers with `-ngl <n>` / `--gpu-layers <n>` (defaults to `0` for CPU mode; pass `-ngl 99` to offload all layers).
+- **Automatic Vulkan GPU acceleration (`GGML_VULKAN=ON`) with CPU fallback**:
+  - Builds `ggml-vulkan.dll` with runtime dynamic loading of `vulkan-1.dll` (no hard PE import dependency).
+  - Automatically detects Vulkan GPUs at startup and offloads all model layers by default, or silently falls back to CPU mode (`-ngl 0`) when Vulkan is absent or VRAM is insufficient (OOM).
+  - Use `--cpu` (alias for `-ngl 0`) to force CPU-only inference, `-ngl <n>` to cap GPU layers, and `--list-devices` to inspect detected CPU / Vulkan devices.
 - **Native Win32 Console TUI (`conhost.exe`)**:
   - Forces `CP_UTF8` console input/output (`SetConsoleOutputCP(CP_UTF8)`, `SetConsoleCP(CP_UTF8)`) and renders UTF-8 text via `WriteConsoleW` so Cyrillic and Unicode output work cleanly in classic `cmd.exe`.
   - Uses native Win32 Console APIs (`SetConsoleTextAttribute`, `FillConsoleOutputCharacterW`, `GetConsoleScreenBufferInfo`) instead of Windows 10 ANSI VT escape sequences.
@@ -72,13 +73,15 @@ When deploying to a target Windows 7 SP1 x64 machine, copy the entire `build-win
 `retro.exe` is a command-line utility and requires specifying a local GGUF model path via `-m <path>` or `--model <path>`.
 
 ```bat
-:: Basic interactive chat with a local GGUF model
+:: Basic interactive chat (auto-offloads all layers on Vulkan GPU if available, otherwise CPU)
 retro.exe -m models\model.gguf
 
-:: Custom context size, CPU thread count, and Vulkan GPU layer offloading
-retro.exe --model models\model.gguf -c 4096 -t 4 -ngl 99
+:: Force CPU-only inference or limit GPU layers
+retro.exe --model models\model.gguf -c 4096 -t 4 --cpu
+retro.exe --model models\model.gguf -c 4096 -t 4 -ngl 20
 
-:: Check version and CLI options
+:: Check version, available compute devices, and CLI options
+retro.exe --list-devices
 retro.exe --version
 retro.exe --help
 ```
@@ -97,10 +100,12 @@ Inside the chat session, use `/exit` (or `Ctrl+C`), `/regen`, `/clear`, `/read <
 retro-server.exe
 retro-server.exe -md "D:\My Models"
 
-:: Preload a single GGUF model immediately at startup (with optional Vulkan GPU offloading)
-retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" -c 4096 -t 4 -ngl 99
+:: Preload a single GGUF model immediately at startup (auto Vulkan GPU, or --cpu)
+retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" -c 4096 -t 4
+retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" --cpu
 
-:: Check version and server CLI options
+:: Check version, available devices, and server CLI options
+retro-server.exe --list-devices
 retro-server.exe --version
 retro-server.exe --help
 ```
@@ -109,7 +114,7 @@ Available endpoints:
 - `GET /` - HTML/JSON status page listing discovered models (`loaded` / `unloaded`) and endpoints
 - `GET /health` - health check
 - `GET /v1/models` - lists discovered `.gguf` models with `loaded` (`true`/`false`) and current `ctx_size`
-- `POST /api/models/load` - loads a model into RAM/VRAM (`{"model": "...", "ctx_size": 4096, "threads": 4, "gpu_layers": 99}`)
+- `POST /api/models/load` - loads a model into VRAM/RAM (`{"model": "...", "ctx_size": 4096, "threads": 4}`, optional `"gpu_layers": 0` or `"cpu": true` for CPU-only)
 - `POST /api/models/unload` - unloads a model from RAM (`{"model": "..."}`)
 - `POST /v1/chat/completions` - OpenAI-compatible inference (returns HTTP `400` `model_not_loaded` if the requested model is not loaded)
 

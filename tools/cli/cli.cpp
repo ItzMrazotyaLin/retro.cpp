@@ -55,14 +55,16 @@ static void signal_handler(int) {
 static void print_retro_cli_help() {
     printf("%s - Native Windows 7 CLI\n", RETRO_FULL_VERSION);
     printf("Usage: retro.exe [options]\n\n");
-    printf("  [CORE] -m, --model <path>    Path to GGUF model (interactive picker if omitted)\n");
-    printf("  [CORE] -c, --ctx-size <n>    Context window size in tokens (0 = from model)\n");
-    printf("  [CORE] -t, --threads <n>     CPU threads for generation\n");
-    printf("  [CORE] -ngl, --gpu-layers <n> Layers to offload to GPU via Vulkan (default: 0)\n");
-    printf("  [CORE] -p, --prompt <text>   Run single prompt and exit (non-interactive)\n");
-    printf("  [CORE] --temp <val>          Sampling temperature\n");
-    printf("  [CORE] --version             Show version information and exit\n");
-    printf("  [CORE] -h, --help            Show this help message and exit\n\n");
+    printf("  [CORE] -m, --model <path>     Path to GGUF model (interactive picker if omitted)\n");
+    printf("  [CORE] -c, --ctx-size <n>     Context window size in tokens (0 = from model)\n");
+    printf("  [CORE] -t, --threads <n>      CPU threads for generation\n");
+    printf("  [CORE] -ngl, --gpu-layers <n> Layers to offload to GPU (default: all on Vulkan GPU)\n");
+    printf("  [CORE] --cpu                  Force CPU-only inference (disable GPU offloading)\n");
+    printf("  [CORE] --list-devices         List available compute devices (CPU / Vulkan GPU) and exit\n");
+    printf("  [CORE] -p, --prompt <text>    Run single prompt and exit (non-interactive)\n");
+    printf("  [CORE] --temp <val>           Sampling temperature\n");
+    printf("  [CORE] --version              Show version information and exit\n");
+    printf("  [CORE] -h, --help             Show this help message and exit\n\n");
     printf("Note: Other advanced ggml flags (e.g. -b, --top-p) are also supported,\n");
     printf("      but hidden here for brevity.\n");
 }
@@ -120,6 +122,7 @@ int llama_cli(int argc, char ** argv) {
 
     llama_backend_init();
     llama_numa_init(params.numa);
+    common_resolve_gpu_default(params);
 
     bool launched_interactively = false;
     if (params.model.path.empty() && params.model.url.empty() &&

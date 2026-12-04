@@ -746,7 +746,7 @@ inline void print_retro_header(const system_info_data & sys,
             gpu_str = rt->gpu_device + " (" + std::to_string(rt->gpu_layers_offloaded) + "/" +
                       std::to_string(rt->gpu_layers_total) + " layers)";
             gpu_color = c_accent;
-        } else if (rt != nullptr && rt->n_gpu_layers != 0) {
+        } else if (rt != nullptr && rt->gpu_layers_total == 0 && rt->n_gpu_layers != 0) {
             for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
                 ggml_backend_dev_t dev = ggml_backend_dev_get(i);
                 const auto dtype = ggml_backend_dev_type(dev);

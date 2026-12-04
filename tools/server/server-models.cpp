@@ -1322,6 +1322,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
             inst.meta.configured_threads = *opts.threads;
         }
         if (opts.gpu_layers.has_value()) {
+            inst.meta.preset.unset_option("LLAMA_ARG_CPU_ONLY");
             if (*opts.gpu_layers >= 0) {
                 inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_N_GPU_LAYERS", std::to_string(*opts.gpu_layers));
             } else if (*opts.gpu_layers == -1) {
@@ -2364,6 +2365,9 @@ void server_models_routes::init_routes() {
                         load_opts.gpu_layers = -2;
                     }
                 }
+            }
+            if (body.contains("cpu") && body.at("cpu").is_boolean() && body.at("cpu").get<bool>()) {
+                load_opts.gpu_layers = 0;
             }
             models.load(meta->name, load_opts);
         }
