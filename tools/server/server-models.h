@@ -353,6 +353,7 @@ public:
         std::vector<common_download_partial> partials;
         std::optional<int>                   ctx_size;
         std::optional<int>                   threads;
+        std::optional<int>                   gpu_layers;
     };
 
     // load and unload model instances

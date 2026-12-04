@@ -30,6 +30,9 @@ struct cli_context {
     std::string model_path;
     std::string model_ftype;
     std::string build_info;
+    std::string gpu_device;
+    int32_t     gpu_layers_offloaded = 0;
+    int32_t     gpu_layers_total     = 0;
     uint64_t    model_n_params = 0;
     uint64_t    model_size     = 0;
     int32_t     model_n_ctx    = 0;

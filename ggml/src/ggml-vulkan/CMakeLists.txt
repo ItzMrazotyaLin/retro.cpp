@@ -6,7 +6,15 @@ if (POLICY CMP0147)
     cmake_policy(SET CMP0147 NEW)
 endif()
 
-find_package(Vulkan COMPONENTS glslc REQUIRED)
+option(GGML_VULKAN_DYNAMIC_LOAD "ggml-vulkan: dynamically load vulkan-1 at runtime without link-time import" OFF)
+
+if (GGML_VULKAN_DYNAMIC_LOAD)
+    find_package(VulkanHeaders CONFIG REQUIRED)
+    find_program(Vulkan_GLSLC_EXECUTABLE NAMES glslc REQUIRED)
+    set(Vulkan_FOUND TRUE)
+else()
+    find_package(Vulkan COMPONENTS glslc REQUIRED)
+endif()
 
 if (DEFINED ENV{VULKAN_SDK})
     list(APPEND CMAKE_PREFIX_PATH "$ENV{VULKAN_SDK}")
@@ -131,7 +139,12 @@ if (Vulkan_FOUND)
         "GGML_VULKAN_FLOAT_E4M3_GLSLC_SUPPORT"
     )
 
-    target_link_libraries(ggml-vulkan PRIVATE Vulkan::Vulkan SPIRV-Headers::SPIRV-Headers)
+    if (GGML_VULKAN_DYNAMIC_LOAD)
+        target_link_libraries(ggml-vulkan PRIVATE Vulkan::Headers SPIRV-Headers::SPIRV-Headers)
+        target_compile_definitions(ggml-vulkan PRIVATE VK_NO_PROTOTYPES GGML_VULKAN_DYNAMIC_LOAD)
+    else()
+        target_link_libraries(ggml-vulkan PRIVATE Vulkan::Vulkan SPIRV-Headers::SPIRV-Headers)
+    endif()
     target_include_directories(ggml-vulkan PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
     # Workaround to the "can't dereference invalidated vector iterator" bug in clang-cl debug build
@@ -194,6 +207,12 @@ if (Vulkan_FOUND)
     if (CMAKE_CROSSCOMPILING)
         list(APPEND VULKAN_SHADER_GEN_CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${HOST_CMAKE_TOOLCHAIN_FILE})
         message(STATUS "vulkan-shaders-gen toolchain file: ${HOST_CMAKE_TOOLCHAIN_FILE}")
+    endif()
+    if (WIN32 AND MINGW)
+        list(APPEND VULKAN_SHADER_GEN_CMAKE_ARGS
+            -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+            -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+            "-DCMAKE_EXE_LINKER_FLAGS=-static -static-libgcc -static-libstdc++")
     endif()
 
     ExternalProject_Add(

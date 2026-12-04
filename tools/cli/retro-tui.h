@@ -48,6 +48,10 @@ struct runtime_info_data {
     int32_t     n_threads       = 0;
     int32_t     n_threads_batch = 0;
     int32_t     n_threads_total = 0;
+    int32_t     n_gpu_layers    = 0;
+    std::string gpu_device;
+    int32_t     gpu_layers_offloaded = 0;
+    int32_t     gpu_layers_total     = 0;
     std::string modalities;
     bool        has_custom_sys_prompt = false;
     bool        has_vision = false;
@@ -379,6 +383,7 @@ inline runtime_info_data make_runtime_info(const common_params & params) {
     rt.n_ctx    = params.n_ctx;
     rt.n_batch  = params.n_batch;
     rt.n_ubatch = params.n_ubatch;
+    rt.n_gpu_layers = params.n_gpu_layers;
     rt.has_custom_sys_prompt = !params.system_prompt.empty();
     return rt;
 }
@@ -733,6 +738,33 @@ inline void print_retro_header(const system_info_data & sys,
     }
     print_kv("SIMD    : ", sys.simd_info,   c_accent);
     print_kv("BACKEND : ", sys.backend_dll, c_accent);
+
+    {
+        std::string gpu_str = "None (CPU mode)";
+        WORD gpu_color = c_label;
+        if (rt != nullptr && rt->gpu_layers_offloaded > 0 && !rt->gpu_device.empty()) {
+            gpu_str = rt->gpu_device + " (" + std::to_string(rt->gpu_layers_offloaded) + "/" +
+                      std::to_string(rt->gpu_layers_total) + " layers)";
+            gpu_color = c_accent;
+        } else if (rt != nullptr && rt->n_gpu_layers != 0) {
+            for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+                ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+                const auto dtype = ggml_backend_dev_type(dev);
+                if (dtype == GGML_BACKEND_DEVICE_TYPE_GPU || dtype == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                    const char * dname = ggml_backend_dev_description(dev);
+                    if (!dname || !*dname) {
+                        dname = ggml_backend_dev_name(dev);
+                    }
+                    if (dname && *dname) {
+                        gpu_str = std::string(dname) + " (ready)";
+                        gpu_color = c_accent;
+                    }
+                    break;
+                }
+            }
+        }
+        print_kv("GPU     : ", gpu_str, gpu_color);
+    }
 
     if (rt != nullptr && rt->n_threads > 0) {
         std::string thr = std::to_string(rt->n_threads) + " / " + std::to_string(rt->n_threads_total);

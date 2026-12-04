@@ -5197,6 +5197,33 @@ server_context_meta server_context::get_meta() const {
 
     const char * ftype_name = llama_ftype_name(llama_model_ftype(impl->model_tgt));
 
+    std::string gpu_device;
+    int32_t gpu_layers_offloaded = 0;
+    const int32_t gpu_layers_total = llama_model_n_layer(impl->model_tgt) + 1;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        const auto dev_type = ggml_backend_dev_type(dev);
+        if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            const char * desc = ggml_backend_dev_description(dev);
+            if (desc && desc[0] != '\0') {
+                gpu_device = desc;
+                break;
+            }
+            const char * name = ggml_backend_dev_name(dev);
+            if (name && name[0] != '\0') {
+                gpu_device = name;
+                break;
+            }
+        }
+    }
+    if (!gpu_device.empty() && llama_supports_gpu_offload()) {
+        if (impl->params_base.n_gpu_layers > 0) {
+            gpu_layers_offloaded = std::min<int32_t>(impl->params_base.n_gpu_layers, gpu_layers_total);
+        } else if (impl->params_base.n_gpu_layers < 0) {
+            gpu_layers_offloaded = gpu_layers_total;
+        }
+    }
+
     std::vector<std::string> tts_voices;
     if (impl->mctx) {
         for (int32_t i = 0; i < mtmd_gen_audio_get_info(impl->mctx).n_voices; i++) {
@@ -5244,6 +5271,9 @@ server_context_meta server_context::get_meta() const {
         /* model_n_params          */ llama_model_n_params(impl->model_tgt),
         /* model_size              */ llama_model_size(impl->model_tgt),
         /* model_ftype             */ ftype_name,
+        /* gpu_device              */ std::move(gpu_device),
+        /* gpu_layers_offloaded    */ gpu_layers_offloaded,
+        /* gpu_layers_total        */ gpu_layers_total,
     };
 }
 
@@ -5667,6 +5697,9 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "model_alias",                 meta.model_name },
         { "model_ftype",                 meta.model_ftype },
         { "model_path",                  meta.model_path },
+        { "gpu_device",                  meta.gpu_device },
+        { "gpu_layers_offloaded",        meta.gpu_layers_offloaded },
+        { "gpu_layers_total",            meta.gpu_layers_total },
         { "modalities",                  json {
             {"vision", meta.has_inp_image},
             {"video",  meta.has_inp_video},

@@ -984,9 +984,10 @@ static void print_retro_server_help() {
     printf("  [CORE] --port <num>             Listen port (default: 9931)\n");
     printf("  [CORE] -c, --ctx-size <n>       Context window size in tokens (0 = from model)\n");
     printf("  [CORE] -t, --threads <n>        CPU threads for generation\n");
+    printf("  [CORE] -ngl, --gpu-layers <n>   Layers to offload to GPU via Vulkan (default: 0)\n");
     printf("  [CORE] --version                Show version information and exit\n");
     printf("  [CORE] -h, --help               Show this help message and exit\n\n");
-    printf("Note: Other advanced ggml flags (e.g. -ngl, -np, --repeat-penalty)\n");
+    printf("Note: Other advanced ggml flags (e.g. -np, --repeat-penalty)\n");
     printf("      are also supported, but hidden here for brevity.\n");
 }
 

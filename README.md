@@ -2,8 +2,9 @@
 
 <div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
-![Static Badge](https://img.shields.io/badge/version-v0.1_build_06-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?labelColor=%232e34b0&color=%23565cd1)](LICENSE)
+![Static Badge](https://img.shields.io/badge/version-v0.1_build_07-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
+![GitHub last commit](https://img.shields.io/github/last-commit/ItzMrazotyaLin/retro.cpp?display_timestamp=committer&label=Last%20commit&labelColor=2e34b0&color=565cd1)
 
 #### LLM inference for Windows 7, based on llama.cpp
 </div>
@@ -23,6 +24,9 @@
   - Embeds a single clean Windows resource & application manifest declaring Windows 7 compatibility (`{35138b9a-5d96-4fbd-8e2d-a2440225f93a}`).
 - **Dynamic CPU backend dispatch (`GGML_CPU_ALL_VARIANTS=ON`)**:
   - Automatically detects hardware CPUID capabilities **and** OS `XSAVE`/`XCR0` support at runtime, loading the fastest safe backend DLL (`x64`, `SSE4.2`, `AVX`, `AVX2`, etc.) while preventing `0xC000001D` illegal-instruction crashes on Windows 7 SP1.
+- **Optional Vulkan GPU acceleration (`GGML_VULKAN=ON`)**:
+  - Builds `ggml-vulkan.dll` with runtime dynamic loading of `vulkan-1.dll` (no hard PE import dependency) and automatic graceful fallback to CPU mode on systems without a Vulkan driver.
+  - Offload model layers with `-ngl <n>` / `--gpu-layers <n>` (defaults to `0` for CPU mode; pass `-ngl 99` to offload all layers).
 - **Native Win32 Console TUI (`conhost.exe`)**:
   - Forces `CP_UTF8` console input/output (`SetConsoleOutputCP(CP_UTF8)`, `SetConsoleCP(CP_UTF8)`) and renders UTF-8 text via `WriteConsoleW` so Cyrillic and Unicode output work cleanly in classic `cmd.exe`.
   - Uses native Win32 Console APIs (`SetConsoleTextAttribute`, `FillConsoleOutputCharacterW`, `GetConsoleScreenBufferInfo`) instead of Windows 10 ANSI VT escape sequences.
@@ -51,13 +55,13 @@ Or manually via `CMakePresets.json`:
 
 ```bat
 cmake --preset win7-mingw64-release
-cmake --build build-win7 --target retro retro-server -j
+cmake --build build-win7 --target retro retro-server ggml-vulkan -j
 ```
 
 Build outputs are placed in `build-win7\bin\`:
 - `retro.exe` (CLI / TUI client)
 - `retro-server.exe` (local HTTP server)
-- Shared library and `ggml-cpu-*.dll` backend modules required for dynamic CPU dispatch
+- Shared libraries, `ggml-cpu-*.dll`, and `ggml-vulkan.dll` backend modules required for dynamic CPU/GPU dispatch
 
 When deploying to a target Windows 7 SP1 x64 machine, copy the entire `build-win7\bin\` directory together.
 
@@ -71,8 +75,8 @@ When deploying to a target Windows 7 SP1 x64 machine, copy the entire `build-win
 :: Basic interactive chat with a local GGUF model
 retro.exe -m models\model.gguf
 
-:: Custom context size and CPU thread count
-retro.exe --model models\model.gguf -c 4096 -t 4
+:: Custom context size, CPU thread count, and Vulkan GPU layer offloading
+retro.exe --model models\model.gguf -c 4096 -t 4 -ngl 99
 
 :: Check version and CLI options
 retro.exe --version
@@ -93,8 +97,8 @@ Inside the chat session, use `/exit` (or `Ctrl+C`), `/regen`, `/clear`, `/read <
 retro-server.exe
 retro-server.exe -md "D:\My Models"
 
-:: Preload a single GGUF model immediately at startup
-retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" -c 4096 -t 4
+:: Preload a single GGUF model immediately at startup (with optional Vulkan GPU offloading)
+retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" -c 4096 -t 4 -ngl 99
 
 :: Check version and server CLI options
 retro-server.exe --version
@@ -105,7 +109,7 @@ Available endpoints:
 - `GET /` - HTML/JSON status page listing discovered models (`loaded` / `unloaded`) and endpoints
 - `GET /health` - health check
 - `GET /v1/models` - lists discovered `.gguf` models with `loaded` (`true`/`false`) and current `ctx_size`
-- `POST /api/models/load` - loads a model into RAM (`{"model": "...", "ctx_size": 4096, "threads": 4}`)
+- `POST /api/models/load` - loads a model into RAM/VRAM (`{"model": "...", "ctx_size": 4096, "threads": 4, "gpu_layers": 99}`)
 - `POST /api/models/unload` - unloads a model from RAM (`{"model": "..."}`)
 - `POST /v1/chat/completions` - OpenAI-compatible inference (returns HTTP `400` `model_not_loaded` if the requested model is not loaded)
 
@@ -115,8 +119,8 @@ Available endpoints:
 
 - [x] Native `retro.exe` build for Windows 7 SP1 x64 (MSVCRT, target `0x0601`).
 - [x] Dynamic CPU backend loading and native Win32 TUI with hardware diagnostics.
-- [ ] Testing and stabilization of `retro-server.exe` (OpenAI-compatible local REST API on Windows 7).
-- [ ] GPU acceleration support on Windows 7 (legacy Vulkan / CUDA 10.2 backend).
+- [x] Testing and stabilization of `retro-server.exe` (OpenAI-compatible local REST API on Windows 7).
+- [x] GPU acceleration support on Windows 7 (Vulkan dynamic backend with automatic CPU fallback).
 - [ ] Single portable release packaging without unused DLLs or with automated cleanup.
 - [ ] **retroLM** - lightweight native GUI client for Windows 7 built on top of `retro-server.exe` with a built-in Hugging Face model downloader (TLS 1.2).
 

@@ -98,11 +98,13 @@
         "generator": "Ninja",
         "binaryDir": "${sourceDir}/build-win7",
         "environment": {
-            "PATH": "C:/mingw64-win7/bin;$penv{PATH}"
+            "PATH": "C:/mingw64-win7/bin;${sourceDir}/build-win7/vulkan-deps/mingw64/bin;$penv{PATH}"
         },
         "cacheVariables": {
             "CMAKE_BUILD_TYPE": "Release",
             "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+            "CMAKE_PREFIX_PATH": "${sourceDir}/build-win7/vulkan-deps/mingw64",
+            "Vulkan_GLSLC_EXECUTABLE": "${sourceDir}/build-win7/vulkan-deps/mingw64/bin/glslc.exe",
             "CMAKE_C_COMPILER": "C:/mingw64-win7/bin/gcc.exe",
             "CMAKE_CXX_COMPILER": "C:/mingw64-win7/bin/g++.exe",
             "CMAKE_RC_COMPILER": "C:/mingw64-win7/bin/windres.exe",
@@ -119,7 +121,8 @@
             "GGML_NATIVE": "OFF",
             "GGML_CPU_ALL_VARIANTS": "ON",
             "GGML_CUDA": "OFF",
-            "GGML_VULKAN": "OFF",
+            "GGML_VULKAN": "ON",
+            "GGML_VULKAN_DYNAMIC_LOAD": "ON",
             "GGML_OPENCL": "OFF",
             "GGML_SYCL": "OFF",
             "GGML_HIP": "OFF",

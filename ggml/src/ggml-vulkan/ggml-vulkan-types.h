@@ -2,6 +2,10 @@
 
 #include "ggml-vulkan.h"
 
+#if defined(GGML_VULKAN_DYNAMIC_LOAD) && !defined(VK_NO_PROTOTYPES)
+#define VK_NO_PROTOTYPES
+#endif
+
 #include <vulkan/vulkan_core.h>
 
 #if defined(GGML_VULKAN_RUN_TESTS) || defined(GGML_VULKAN_CHECK_RESULTS)

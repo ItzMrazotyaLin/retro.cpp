@@ -1321,6 +1321,15 @@ void server_models::load(const std::string & name, const load_options & opts) {
             inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_THREADS", std::to_string(*opts.threads));
             inst.meta.configured_threads = *opts.threads;
         }
+        if (opts.gpu_layers.has_value()) {
+            if (*opts.gpu_layers >= 0) {
+                inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_N_GPU_LAYERS", std::to_string(*opts.gpu_layers));
+            } else if (*opts.gpu_layers == -1) {
+                inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_N_GPU_LAYERS", "auto");
+            } else if (*opts.gpu_layers == -2) {
+                inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_N_GPU_LAYERS", "all");
+            }
+        }
 
         inst.meta.update_args(ctx_preset, bin_path); // render args
 
@@ -2338,6 +2347,22 @@ void server_models_routes::init_routes() {
                 const int t = body.at("threads").get<int>();
                 if (t > 0) {
                     load_opts.threads = t;
+                }
+            }
+            if (body.contains("gpu_layers")) {
+                const auto & gl = body.at("gpu_layers");
+                if (gl.is_number_integer()) {
+                    const int n = gl.get<int>();
+                    if (n >= 0) {
+                        load_opts.gpu_layers = n;
+                    }
+                } else if (gl.is_string()) {
+                    const std::string s = gl.get<std::string>();
+                    if (s == "auto") {
+                        load_opts.gpu_layers = -1;
+                    } else if (s == "all") {
+                        load_opts.gpu_layers = -2;
+                    }
                 }
             }
             models.load(meta->name, load_opts);

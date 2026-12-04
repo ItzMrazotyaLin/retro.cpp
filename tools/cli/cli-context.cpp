@@ -183,6 +183,9 @@ void cli_context::fetch_server_props() {
         }
         model_ftype = props.value("model_ftype", "");
         build_info = props.value("build_info", "");
+        gpu_device = props.value("gpu_device", "");
+        gpu_layers_offloaded = props.value("gpu_layers_offloaded", 0);
+        gpu_layers_total     = props.value("gpu_layers_total", 0);
         if (props.contains("default_generation_settings") && props.at("default_generation_settings").is_object()) {
             model_n_ctx = props.at("default_generation_settings").value("n_ctx", 0);
         }
@@ -453,6 +456,9 @@ int cli_context::run() {
     rt.model_ftype    = model_ftype;
     rt.model_n_params = model_n_params;
     rt.model_size     = model_size;
+    rt.gpu_device           = gpu_device;
+    rt.gpu_layers_offloaded = gpu_layers_offloaded;
+    rt.gpu_layers_total     = gpu_layers_total;
     if (model_n_ctx > 0) {
         rt.n_ctx = model_n_ctx;
     }

@@ -58,6 +58,9 @@ struct server_context_meta {
     uint64_t model_n_params;
     uint64_t model_size;
     std::string model_ftype;
+    std::string gpu_device;
+    int32_t gpu_layers_offloaded = 0;
+    int32_t gpu_layers_total = 0;
 };
 
 using server_state_callback_t = std::function<void(server_state, json /* payload */)>;

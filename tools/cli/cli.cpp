@@ -58,11 +58,12 @@ static void print_retro_cli_help() {
     printf("  [CORE] -m, --model <path>    Path to GGUF model (interactive picker if omitted)\n");
     printf("  [CORE] -c, --ctx-size <n>    Context window size in tokens (0 = from model)\n");
     printf("  [CORE] -t, --threads <n>     CPU threads for generation\n");
+    printf("  [CORE] -ngl, --gpu-layers <n> Layers to offload to GPU via Vulkan (default: 0)\n");
     printf("  [CORE] -p, --prompt <text>   Run single prompt and exit (non-interactive)\n");
     printf("  [CORE] --temp <val>          Sampling temperature\n");
     printf("  [CORE] --version             Show version information and exit\n");
     printf("  [CORE] -h, --help            Show this help message and exit\n\n");
-    printf("Note: Other advanced ggml flags (e.g. -ngl, -b, --top-p) are also supported,\n");
+    printf("Note: Other advanced ggml flags (e.g. -b, --top-p) are also supported,\n");
     printf("      but hidden here for brevity.\n");
 }
 
