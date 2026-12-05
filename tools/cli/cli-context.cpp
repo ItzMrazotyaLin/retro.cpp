@@ -187,7 +187,10 @@ void cli_context::fetch_server_props() {
         gpu_layers_offloaded = props.value("gpu_layers_offloaded", 0);
         gpu_layers_total     = props.value("gpu_layers_total", 0);
         if (props.contains("default_generation_settings") && props.at("default_generation_settings").is_object()) {
-            model_n_ctx = props.at("default_generation_settings").value("n_ctx", 0);
+            const auto & dgs = props.at("default_generation_settings");
+            model_n_ctx    = dgs.value("n_ctx", 0);
+            model_n_batch  = dgs.value("n_batch", 0);
+            model_n_ubatch = dgs.value("n_ubatch", 0);
         }
         if (props.contains("modalities") && props.at("modalities").is_object()) {
             const auto & modalities = props.at("modalities");
@@ -461,6 +464,12 @@ int cli_context::run() {
     rt.gpu_layers_total     = gpu_layers_total;
     if (model_n_ctx > 0) {
         rt.n_ctx = model_n_ctx;
+    }
+    if (model_n_batch > 0) {
+        rt.n_batch = model_n_batch;
+    }
+    if (model_n_ubatch > 0) {
+        rt.n_ubatch = model_n_ubatch;
     }
     rt.modalities = modalities;
     rt.has_vision = has_vision;

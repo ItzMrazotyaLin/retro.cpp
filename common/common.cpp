@@ -1446,6 +1446,18 @@ void common_resolve_gpu_default(common_params & params) {
 }
 
 common_init_result_ptr common_init_from_params(common_params & params, bool model_only) {
+    if (ggml_is_quantized(params.cache_type_v)) {
+        if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO) {
+            COM_INF("quantized V cache (%s) requires Flash Attention; enabling -fa on\n",
+                    ggml_type_name(params.cache_type_v));
+            params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        } else if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED) {
+            COM_ERR("quantized V cache (%s) requires Flash Attention (-fa on or auto)\n",
+                    ggml_type_name(params.cache_type_v));
+            return std::make_unique<common_init_result>(params, /* model_only */ true);
+        }
+    }
+
     common_resolve_gpu_default(params);
 
     common_init_result_ptr res(new common_init_result(params, model_only));

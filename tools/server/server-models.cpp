@@ -4,6 +4,7 @@
 #include "server-context.h"
 #include "server-stream.h"
 
+#include "arg.h"
 #include "build-info.h"
 #include "preset.h"
 #include "download.h"
@@ -1337,6 +1338,18 @@ void server_models::load(const std::string & name, const load_options & opts) {
         if (opts.no_mmap.has_value()) {
             inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_MMAP", *opts.no_mmap ? "false" : "true");
         }
+        if (opts.cache_type_k.has_value()) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_CACHE_TYPE_K", *opts.cache_type_k);
+        }
+        if (opts.cache_type_v.has_value()) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_CACHE_TYPE_V", *opts.cache_type_v);
+        }
+        if (opts.batch_size.has_value() && *opts.batch_size > 0) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_BATCH", std::to_string(*opts.batch_size));
+        }
+        if (opts.ubatch_size.has_value() && *opts.ubatch_size > 0) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_UBATCH", std::to_string(*opts.ubatch_size));
+        }
 
         inst.meta.update_args(ctx_preset, bin_path); // render args
 
@@ -2401,6 +2414,44 @@ void server_models_routes::init_routes() {
                     res_err(res, format_error_response("invalid 'no_mmap' type (expected boolean)", ERROR_TYPE_INVALID_REQUEST));
                     return res;
                 }
+            }
+            if (body.contains("cache_type_k")) {
+                const auto & ctk = body.at("cache_type_k");
+                if (!ctk.is_string() || common_parse_kv_cache_type(ctk.get<std::string>()) == GGML_TYPE_COUNT) {
+                    res_err(res, format_error_response("invalid 'cache_type_k' value", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+                load_opts.cache_type_k = ctk.get<std::string>();
+            }
+            if (body.contains("cache_type_v")) {
+                const auto & ctv = body.at("cache_type_v");
+                if (!ctv.is_string() || common_parse_kv_cache_type(ctv.get<std::string>()) == GGML_TYPE_COUNT) {
+                    res_err(res, format_error_response("invalid 'cache_type_v' value", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+                const ggml_type vt = common_parse_kv_cache_type(ctv.get<std::string>());
+                if (ggml_is_quantized(vt) && load_opts.flash_attn.has_value() &&
+                    (*load_opts.flash_attn == "off" || *load_opts.flash_attn == "false" || *load_opts.flash_attn == "0")) {
+                    res_err(res, format_error_response("quantized 'cache_type_v' requires 'flash_attn' enabled", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+                load_opts.cache_type_v = ctv.get<std::string>();
+            }
+            if (body.contains("batch_size")) {
+                const auto & bs = body.at("batch_size");
+                if (!bs.is_number_integer() || bs.get<int>() <= 0) {
+                    res_err(res, format_error_response("invalid 'batch_size' (expected positive integer)", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+                load_opts.batch_size = bs.get<int>();
+            }
+            if (body.contains("ubatch_size")) {
+                const auto & ubs = body.at("ubatch_size");
+                if (!ubs.is_number_integer() || ubs.get<int>() <= 0) {
+                    res_err(res, format_error_response("invalid 'ubatch_size' (expected positive integer)", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+                load_opts.ubatch_size = ubs.get<int>();
             }
             models.load(meta->name, load_opts);
         }

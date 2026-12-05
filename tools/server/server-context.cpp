@@ -5274,6 +5274,8 @@ server_context_meta server_context::get_meta() const {
         /* gpu_device              */ std::move(gpu_device),
         /* gpu_layers_offloaded    */ gpu_layers_offloaded,
         /* gpu_layers_total        */ gpu_layers_total,
+        /* model_n_batch           */ static_cast<int32_t>(llama_n_batch(impl->ctx_tgt)),
+        /* model_n_ubatch          */ static_cast<int32_t>(llama_n_ubatch(impl->ctx_tgt)),
     };
 }
 
@@ -5684,8 +5686,10 @@ static json get_res_props(const server_context_meta & meta, const common_params 
     task_params tparams;
     tparams.sampling = params.sampling;
     json default_generation_settings_for_props = json {
-        { "params", tparams.to_json(true) },
-        { "n_ctx",  meta.slot_n_ctx },
+        { "params",   tparams.to_json(true) },
+        { "n_ctx",    meta.slot_n_ctx },
+        { "n_batch",  meta.model_n_batch },
+        { "n_ubatch", meta.model_n_ubatch },
     };
 
     std::string tmpl_default = common_chat_templates_source(meta.chat_params.tmpls.get(), "");

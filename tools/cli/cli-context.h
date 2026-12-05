@@ -36,6 +36,8 @@ struct cli_context {
     uint64_t    model_n_params = 0;
     uint64_t    model_size     = 0;
     int32_t     model_n_ctx    = 0;
+    int32_t     model_n_batch  = 0;
+    int32_t     model_n_ubatch = 0;
     bool has_vision = false;
     bool has_audio  = false;
     bool has_video  = false;

@@ -991,6 +991,12 @@ static void print_retro_server_help() {
     printf("  [CORE]  --version                  Show version information and exit\n");
     printf("  [CORE]  -h, --help                 Show this help message and exit\n\n");
     printf("  [EXTRA] -fa, --flash-attention [m] Flash Attention (on/off/auto, --flash-attn)\n");
+    printf("  [EXTRA] -ctk, --cache-type-k <t>   K cache type (default: f16)\n");
+    printf("  [EXTRA] -ctv, --cache-type-v <t>   V cache type (default: f16; uses -fa)\n");
+    printf("  [EXTRA]                            types: f32, f16, bf16, f8_e4m3, q8_0,\n");
+    printf("  [EXTRA]                                   q4_0, q4_1, iq4_nl, q5_0, q5_1\n");
+    printf("  [EXTRA] -b, --batch-size <n>       Logical max batch size (default: 2048)\n");
+    printf("  [EXTRA] -ub, --ubatch-size <n>     Physical max micro-batch (default: 512)\n");
     printf("  [EXTRA] --no-mmap                  Disable mmap (load weights directly)\n\n");
     printf("Note: Other advanced ggml flags (e.g. -np, --repeat-penalty)\n");
     printf("      are also supported, but hidden here for brevity.\n");

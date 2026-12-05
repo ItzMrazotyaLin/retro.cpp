@@ -910,6 +910,18 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
     // parse all CLI args now, so that -hf is available below for remote preset resolution
     parse_cli_args();
 
+    if (ggml_is_quantized(params.cache_type_v)) {
+        if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO) {
+            LOG_INF("quantized V cache (%s) requested without explicit -fa; enabling Flash Attention\n",
+                    ggml_type_name(params.cache_type_v));
+            params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        } else if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED) {
+            throw std::invalid_argument(string_format(
+                "error: quantized V cache (-ctv %s) requires Flash Attention (-fa on or auto); cannot combine with -fa off\n",
+                ggml_type_name(params.cache_type_v)));
+        }
+    }
+
     postprocess_cpu_params(params.cpuparams,       nullptr);
     postprocess_cpu_params(params.cpuparams_batch, &params.cpuparams);
 

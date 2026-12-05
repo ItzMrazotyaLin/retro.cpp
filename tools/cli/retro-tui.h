@@ -805,7 +805,7 @@ inline void print_retro_header(const system_info_data & sys,
             }
             if (rt->n_batch > 0) {
                 ctx_line += " (batch: " + std::to_string(rt->n_batch);
-                if (rt->n_ubatch > 0 && rt->n_ubatch != rt->n_batch) {
+                if (rt->n_ubatch > 0) {
                     ctx_line += " / ubatch: " + std::to_string(rt->n_ubatch);
                 }
                 ctx_line += ")";
