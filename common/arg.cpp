@@ -873,7 +873,13 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
                     continue;
                 }
 
-                // arg with single value
+                // arg with single value (allow bare -fa / --flash-attn / --flash-attention as "on")
+                if (opt.handler_string &&
+                    (arg == "-fa" || arg == "--flash-attn" || arg == "--flash-attention") &&
+                    (i + 1 >= argc || argv[i + 1][0] == '-')) {
+                    opt.handler_string(params, "on");
+                    continue;
+                }
                 check_arg(i);
                 std::string val = argv[++i];
                 if (opt.handler_int) {
@@ -1751,7 +1757,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.n_chunks = value;
         }
     ).set_examples({LLAMA_EXAMPLE_IMATRIX, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_RETRIEVAL}));
-    add_opt(common_arg({ "-fa", "--flash-attn" }, "[on|off|auto]",
+    add_opt(common_arg({ "-fa", "--flash-attn", "--flash-attention" }, "[on|off|auto]",
                        string_format("set Flash Attention use ('on', 'off', or 'auto', default: '%s')",
                                      llama_flash_attn_type_name(params.flash_attn_type)),
                        [](common_params & params, const std::string & value) {
@@ -2701,6 +2707,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             else { throw std::invalid_argument("invalid value"); }
         }
     ).set_env("LLAMA_ARG_LOAD_MODE"));
+    add_opt(common_arg(
+        {"--mmap"},
+        {"--no-mmap"},
+        "whether to memory-map model weights (disabled by --no-mmap, alias for --load-mode none)",
+        [](common_params & params, bool value) {
+            params.load_mode = value ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
+        }
+    ).set_env("LLAMA_ARG_MMAP"));
     add_opt(common_arg(
         {"-lzm", "--lazy-mode"}, "MODE",
         "on-demand reading of certain tensors, for example per-layer embeddings (default: auto)\n"

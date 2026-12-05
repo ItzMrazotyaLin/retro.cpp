@@ -1331,6 +1331,12 @@ void server_models::load(const std::string & name, const load_options & opts) {
                 inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_N_GPU_LAYERS", "all");
             }
         }
+        if (opts.flash_attn.has_value()) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_FLASH_ATTN", *opts.flash_attn);
+        }
+        if (opts.no_mmap.has_value()) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_MMAP", *opts.no_mmap ? "false" : "true");
+        }
 
         inst.meta.update_args(ctx_preset, bin_path); // render args
 
@@ -2368,6 +2374,33 @@ void server_models_routes::init_routes() {
             }
             if (body.contains("cpu") && body.at("cpu").is_boolean() && body.at("cpu").get<bool>()) {
                 load_opts.gpu_layers = 0;
+            }
+            if (body.contains("flash_attn")) {
+                const auto & fa = body.at("flash_attn");
+                if (fa.is_boolean()) {
+                    load_opts.flash_attn = fa.get<bool>() ? "on" : "off";
+                } else if (fa.is_string()) {
+                    const std::string s = fa.get<std::string>();
+                    if (s == "on" || s == "off" || s == "auto" ||
+                        s == "true" || s == "false" || s == "1" || s == "0") {
+                        load_opts.flash_attn = s;
+                    } else {
+                        res_err(res, format_error_response("invalid 'flash_attn' value (expected boolean or 'on'/'off'/'auto')", ERROR_TYPE_INVALID_REQUEST));
+                        return res;
+                    }
+                } else {
+                    res_err(res, format_error_response("invalid 'flash_attn' type (expected boolean or string)", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+            }
+            if (body.contains("no_mmap")) {
+                const auto & nm = body.at("no_mmap");
+                if (nm.is_boolean()) {
+                    load_opts.no_mmap = nm.get<bool>();
+                } else {
+                    res_err(res, format_error_response("invalid 'no_mmap' type (expected boolean)", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
             }
             models.load(meta->name, load_opts);
         }

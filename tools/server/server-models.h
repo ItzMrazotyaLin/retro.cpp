@@ -354,6 +354,8 @@ public:
         std::optional<int>                   ctx_size;
         std::optional<int>                   threads;
         std::optional<int>                   gpu_layers;
+        std::optional<std::string>           flash_attn;
+        std::optional<bool>                  no_mmap;
     };
 
     // load and unload model instances

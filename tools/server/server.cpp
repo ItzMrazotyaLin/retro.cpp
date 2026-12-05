@@ -978,17 +978,20 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
 static void print_retro_server_help() {
     printf("%s - Native Windows 7 API Server\n", RETRO_FULL_VERSION);
     printf("Usage: retro-server.exe [options]\n\n");
-    printf("  [CORE] -m, --model-file <path>  Preload single GGUF model at startup\n");
-    printf("  [CORE] -md, --models-dir <dir>  Models folder to scan (default: models/)\n");
-    printf("  [CORE] --host <ip>              Bind IP address (default: 127.0.0.1)\n");
-    printf("  [CORE] --port <num>             Listen port (default: 9931)\n");
-    printf("  [CORE] -c, --ctx-size <n>       Context window size in tokens (0 = from model)\n");
-    printf("  [CORE] -t, --threads <n>        CPU threads for generation\n");
-    printf("  [CORE] -ngl, --gpu-layers <n>   Layers to offload to GPU (default: all on Vulkan GPU)\n");
-    printf("  [CORE] --cpu                    Force CPU-only inference (disable GPU offloading)\n");
-    printf("  [CORE] --list-devices           List available compute devices (CPU / Vulkan GPU) and exit\n");
-    printf("  [CORE] --version                Show version information and exit\n");
-    printf("  [CORE] -h, --help               Show this help message and exit\n\n");
+    printf("  [CORE]  -m, --model-file <path>    Preload single GGUF model at startup\n");
+    printf("  [CORE]  -md, --models-dir <dir>    Models folder to scan (default: models/)\n");
+    printf("  [CORE]  --host <ip>                Bind IP address (default: 127.0.0.1)\n");
+    printf("  [CORE]  --port <num>               Listen port (default: 9931)\n");
+    printf("  [CORE]  -c, --ctx-size <n>         Context size in tokens (0 = from model)\n");
+    printf("  [CORE]  -t, --threads <n>          CPU threads for generation\n");
+    printf("  [CORE]  -n, --predict <n>          Default max tokens (-1 = unlimited)\n");
+    printf("  [CORE]  -ngl, --gpu-layers <n>     GPU layers (default: all on Vulkan GPU)\n");
+    printf("  [CORE]  --cpu                      Force CPU-only inference (no GPU)\n");
+    printf("  [CORE]  --list-devices             List compute devices (CPU / Vulkan)\n");
+    printf("  [CORE]  --version                  Show version information and exit\n");
+    printf("  [CORE]  -h, --help                 Show this help message and exit\n\n");
+    printf("  [EXTRA] -fa, --flash-attention [m] Flash Attention (on/off/auto, --flash-attn)\n");
+    printf("  [EXTRA] --no-mmap                  Disable mmap (load weights directly)\n\n");
     printf("Note: Other advanced ggml flags (e.g. -np, --repeat-penalty)\n");
     printf("      are also supported, but hidden here for brevity.\n");
 }
