@@ -144,9 +144,14 @@ static void print_retro_cli_help() {
     printf("  [EXTRA]                                   q4_0, q4_1, iq4_nl, q5_0, q5_1\n");
     printf("  [EXTRA] -b, --batch-size <n>       Logical max batch size (default: 2048)\n");
     printf("  [EXTRA] -ub, --ubatch-size <n>     Physical max micro-batch (default: 512)\n");
+    printf("  [EXTRA] --top-p <val>              Top-p sampling (default: 0.95)\n");
+    printf("  [EXTRA] --min-p <val>              Min-p sampling (default: 0.05)\n");
+    printf("  [EXTRA] --repeat-penalty <val>     Repeat penalty (default: 1.00)\n");
+    printf("  [EXTRA] --reasoning-budget <n>     Thinking budget (0 = off, -1 = unlim)\n");
+    printf("  [EXTRA] --mlock                    Lock model in RAM (prevent pagefile)\n");
     printf("  [EXTRA] --no-mmap                  Disable mmap (load weights directly)\n\n");
-    printf("Note: Other advanced ggml flags (e.g. --top-p, --top-k) are also supported,\n");
-    printf("      but hidden here for brevity.\n");
+    printf("Note: Other upstream llama.cpp flags exist, but are hidden and may cause\n");
+    printf("      errors as they have not been tested for Windows 7 compatibility.\n");
 }
 
 // satisfies -Wmissing-declarations

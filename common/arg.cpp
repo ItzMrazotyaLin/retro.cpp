@@ -1288,9 +1288,14 @@ bool common_params_to_map(int argc, char ** argv, llama_example ex, std::map<com
             val = is_neg ? "0" : "1";
         }
         if (opt.value_hint != nullptr) {
-            // arg with single value
-            check_arg(i);
-            val = argv[++i];
+            // arg with single value (allow bare -fa / --flash-attn / --flash-attention as "on")
+            if ((arg == "-fa" || arg == "--flash-attn" || arg == "--flash-attention") &&
+                (i + 1 >= argc || argv[i + 1][0] == '-')) {
+                val = "on";
+            } else {
+                check_arg(i);
+                val = argv[++i];
+            }
         }
         if (opt.value_hint_2 != nullptr) {
             // TODO: support arg with 2 values
@@ -2724,9 +2729,30 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"--no-mmap"},
         "whether to memory-map model weights (disabled by --no-mmap, alias for --load-mode none)",
         [](common_params & params, bool value) {
-            params.load_mode = value ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
+            const bool keep_mlock = params.load_mode == LLAMA_LOAD_MODE_MLOCK || params.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
+            if (value) {
+                params.load_mode = keep_mlock ? LLAMA_LOAD_MODE_MMAP_MLOCK : LLAMA_LOAD_MODE_MMAP;
+            } else {
+                params.load_mode = keep_mlock ? LLAMA_LOAD_MODE_MLOCK : LLAMA_LOAD_MODE_NONE;
+            }
         }
     ).set_env("LLAMA_ARG_MMAP"));
+    add_opt(common_arg(
+        {"--mlock"},
+        {"--no-mlock"},
+        "force system to keep model in RAM rather than swapping to pagefile.sys",
+        [](common_params & params, bool value) {
+            if (value) {
+                params.load_mode = (params.load_mode == LLAMA_LOAD_MODE_NONE)
+                    ? LLAMA_LOAD_MODE_MLOCK
+                    : LLAMA_LOAD_MODE_MMAP_MLOCK;
+            } else if (params.load_mode == LLAMA_LOAD_MODE_MLOCK) {
+                params.load_mode = LLAMA_LOAD_MODE_NONE;
+            } else if (params.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK) {
+                params.load_mode = LLAMA_LOAD_MODE_MMAP;
+            }
+        }
+    ).set_env("LLAMA_ARG_MLOCK"));
     add_opt(common_arg(
         {"-lzm", "--lazy-mode"}, "MODE",
         "on-demand reading of certain tensors, for example per-layer embeddings (default: auto)\n"

@@ -3,7 +3,7 @@
 <div align="center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?labelColor=%232e34b0&color=%23565cd1)](LICENSE)
-![Static Badge](https://img.shields.io/badge/version-v0.1_build_10-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
+![Static Badge](https://img.shields.io/badge/version-v0.1_build_11-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
 ![GitHub last commit](https://img.shields.io/github/last-commit/ItzMrazotyaLin/retro.cpp?display_timestamp=committer&label=Last%20commit&labelColor=2e34b0&color=565cd1)
 
 <!-- #### LLM inference for Windows 7, based on llama.cpp -->
@@ -84,6 +84,9 @@ retro.exe --model models\model.gguf -sys "Отвечай кратко на ру�
 :: Note: quantized V cache (-ctv) automatically enables Flash Attention (-fa on)
 retro.exe --model models\model.gguf -c 8192 -ctk q8_0 -ctv q8_0 -fa on -b 1024 -ub 256
 
+:: Tune sampling, disable thinking block (--reasoning-budget 0), or lock weights in RAM (--mlock)
+retro.exe --model models\model.gguf --top-p 0.9 --min-p 0.05 --repeat-penalty 1.1 --reasoning-budget 0 --mlock
+
 :: Check version, available compute devices, and CLI options
 retro.exe --list-devices
 retro.exe --version
@@ -104,9 +107,9 @@ Inside the chat session, use `/exit` (or `Ctrl+C`), `/regen`, `/clear`, `/read <
 retro-server.exe
 retro-server.exe -md "D:\My Models"
 
-:: Preload a single GGUF model immediately at startup (auto Vulkan GPU, or --cpu / -fa / -ctk / -ctv / -b / -ub / --no-mmap)
-retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" -c 8192 -t 4 -n 1024 -fa on -ctk q8_0 -ctv q8_0 -b 2048 -ub 512
-retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" --cpu --no-mmap
+:: Preload a single GGUF model immediately at startup (-np 1 saves RAM on low-memory Win7 PCs vs auto/4 slots)
+retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" -c 8192 -t 4 -np 1 -n 1024 -fa on -ctk q8_0 -ctv q8_0
+retro-server.exe -m "models\gemma-4-e4b-it-Q4_K_M.gguf" --cpu --reasoning-budget 0 --mlock --no-mmap
 
 :: Check version, available devices, and server CLI options
 retro-server.exe --list-devices
@@ -118,7 +121,7 @@ Available endpoints:
 - `GET /` - HTML/JSON status page listing discovered models (`loaded` / `unloaded`) and endpoints
 - `GET /health` - health check
 - `GET /v1/models` - lists discovered `.gguf` models with `loaded` (`true`/`false`) and current `ctx_size`
-- `POST /api/models/load` - loads a model into VRAM/RAM (`{"model": "...", "ctx_size": 4096, "threads": 4}`, optional `"gpu_layers": 0` or `"cpu": true`, `"flash_attn": "on"`, `"cache_type_k": "q8_0"`, `"cache_type_v": "q8_0"`, `"batch_size": 2048`, `"ubatch_size": 512`, `"no_mmap": true`)
+- `POST /api/models/load` - loads a model into VRAM/RAM (`{"model": "...", "ctx_size": 4096, "threads": 4}`, optional `"parallel": 1`, `"gpu_layers": 0` or `"cpu": true`, `"flash_attn": "on"`, `"cache_type_k": "q8_0"`, `"cache_type_v": "q8_0"`, `"batch_size": 2048`, `"ubatch_size": 512`, `"no_mmap": true`)
 - `POST /api/models/unload` - unloads a model from RAM (`{"model": "..."}`)
 - `POST /v1/chat/completions` - OpenAI-compatible inference (returns HTTP `400` `model_not_loaded` if the requested model is not loaded)
 
@@ -130,7 +133,7 @@ Available endpoints:
 - [x] Dynamic CPU backend loading and native Win32 TUI with hardware diagnostics.
 - [x] Testing and stabilization of `retro-server.exe` (OpenAI-compatible local REST API on Windows 7).
 - [x] GPU acceleration support on Windows 7 (Vulkan dynamic backend with automatic CPU fallback).
-- [ ] Restoration of the functionality of most primary and additional llama.cpp flags
+- [x] Restoration of the functionality of most primary llama.cpp flags
 - [ ] Single portable release packaging without unused DLLs or with automated cleanup.
 - [ ] **retroLM** - lightweight native GUI client for Windows 7 built on top of `retro-server.exe` with a built-in Hugging Face model downloader (TLS 1.2).
 

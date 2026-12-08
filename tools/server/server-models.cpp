@@ -1350,6 +1350,9 @@ void server_models::load(const std::string & name, const load_options & opts) {
         if (opts.ubatch_size.has_value() && *opts.ubatch_size > 0) {
             inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_UBATCH", std::to_string(*opts.ubatch_size));
         }
+        if (opts.parallel.has_value()) {
+            inst.meta.preset.set_option(ctx_preset, "LLAMA_ARG_N_PARALLEL", std::to_string(*opts.parallel));
+        }
 
         inst.meta.update_args(ctx_preset, bin_path); // render args
 
@@ -2452,6 +2455,19 @@ void server_models_routes::init_routes() {
                     return res;
                 }
                 load_opts.ubatch_size = ubs.get<int>();
+            }
+            if (body.contains("parallel")) {
+                const auto & np = body.at("parallel");
+                if (!np.is_number_integer()) {
+                    res_err(res, format_error_response("invalid 'parallel' (expected integer >= 1 or -1)", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+                const int n = np.get<int>();
+                if (n == 0 || n < -1) {
+                    res_err(res, format_error_response("invalid 'parallel' (expected >= 1 or -1 for auto)", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+                load_opts.parallel = n;
             }
             models.load(meta->name, load_opts);
         }

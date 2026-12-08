@@ -360,6 +360,7 @@ public:
         std::optional<std::string>           cache_type_v;
         std::optional<int>                   batch_size;
         std::optional<int>                   ubatch_size;
+        std::optional<int>                   parallel;
     };
 
     // load and unload model instances

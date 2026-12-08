@@ -990,10 +990,14 @@ struct llama_mlock::impl {
                 return false;
             }
             size_t increment = len + 1048576;
+            if (SIZE_MAX - min_ws_size < increment || SIZE_MAX - max_ws_size < increment) {
+                LLAMA_LOG_WARN("warning: SetProcessWorkingSetSize skipped (size overflow for %zu bytes); continuing without mlock\n", len);
+                return false;
+            }
             min_ws_size += increment;
             max_ws_size += increment;
             if (!SetProcessWorkingSetSize(GetCurrentProcess(), min_ws_size, max_ws_size)) {
-                LLAMA_LOG_WARN("warning: SetProcessWorkingSetSize failed: %s\n",
+                LLAMA_LOG_WARN("warning: SetProcessWorkingSetSize failed (%s); continuing without mlock\n",
                         llama_format_win_err(GetLastError()).c_str());
                 return false;
             }
@@ -1027,8 +1031,12 @@ struct llama_mlock::impl {
     }
 
     void grow_to(size_t target_size) {
-        GGML_ASSERT(addr);
-        if (failed_already) {
+        if (failed_already || target_size == 0) {
+            return;
+        }
+        if (!addr) {
+            LLAMA_LOG_WARN("warning: mlock skipped (buffer base is null); continuing without mlock\n");
+            failed_already = true;
             return;
         }
         size_t granularity = lock_granularity();
