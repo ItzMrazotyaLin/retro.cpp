@@ -45,7 +45,7 @@
 /.build/
 /build*
 /build-win7/
-!/build-win7.bat
+!/build-win7.ps1
 /release
 /debug
 /libllama.so

@@ -34,15 +34,25 @@ The preset [`win7-mingw64-release`](../CMakePresets.json) configures the entire 
 
 ## Build Steps
 
-### Option 1: Helper Script (Recommended)
+### Option 1: PowerShell Build Script (Recommended)
 
-Run [`build-win7.bat`](../build-win7.bat) from the repository root:
+Run [`build-win7.ps1`](../build-win7.ps1) from the repository root:
 
-```bat
-build-win7.bat
+```powershell
+# Default build (C:\mingw64-win7 -> build-win7\)
+.\build-win7.ps1
+
+# Custom MinGW-w64 MSVCRT toolchain path and clean rebuild
+.\build-win7.ps1 -ToolchainDir "D:\Tools\mingw64-win7" -Clean
+
+# Custom build directory and parallel job count
+.\build-win7.ps1 -BuildDir "out\win7" -Jobs 8
 ```
 
-This prepends `C:\mingw64-win7\bin` and `build-win7\vulkan-deps\mingw64\bin` to `PATH`, configures the `win7-mingw64-release` preset, and builds `retro`, `retro-server`, and `ggml-vulkan`.
+`build-win7.ps1` performs preflight checks before compiling:
+- Verifies that `gcc.exe`, `g++.exe`, and `windres.exe` exist inside `<ToolchainDir>\bin`, target `x86_64-w64-mingw32`, and use the **MSVCRT** runtime (fails immediately with a clear error if a UCRT toolchain is detected).
+- Verifies **CMake** (`>= 3.21`) and **Ninja** availability.
+- Checks for portable Vulkan headers / `glslc.exe` (or `VULKAN_SDK`) and automatically falls back to CPU-only (`-DGGML_VULKAN=OFF`) with a warning if Vulkan build tools are absent.
 
 ### Option 2: Manual CMake Commands
 
