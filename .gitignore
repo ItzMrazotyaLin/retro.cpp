@@ -46,6 +46,7 @@
 /build*
 /build-win7/
 !/build-win7.ps1
+/.vulkan-deps/
 /dist/
 /release
 /debug

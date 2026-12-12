@@ -4,8 +4,9 @@
 
 .DESCRIPTION
     Performs preflight checks on the MinGW-w64 MSVCRT toolchain, CMake, Ninja,
-    and optional Vulkan build dependencies, then configures and compiles
-    retro.exe, retro-server.exe, and (if available) ggml-vulkan.dll.
+    and optional Vulkan build dependencies (with automatic portable download &
+    caching into .vulkan-deps\), then configures and compiles retro.exe,
+    retro-server.exe, and (when enabled) ggml-vulkan.dll.
     Supports both single-dash PowerShell flags (-ToolchainDir) and GNU/POSIX
     double-dash flags (--toolchain-dir).
 #>
@@ -51,14 +52,17 @@ function Show-Help {
     Write-Host "  -ToolchainDir, --toolchain-dir <path>" -ForegroundColor Gray
     Write-Host "      (alias: -MinGWDir, --mingw-dir) Portable MinGW-w64 MSVCRT path (default: C:\mingw64-win7)" -ForegroundColor DarkGray
     Write-Host "  -BuildDir, --build-dir <path>  CMake build directory (default: build-win7)" -ForegroundColor Gray
-    Write-Host "  -Clean, --clean                Wipe build directory before configuring (keeps cached vulkan-deps)" -ForegroundColor Gray
+    Write-Host "  -Clean, --clean                Wipe build directory before configuring" -ForegroundColor Gray
     Write-Host "  -Jobs, --jobs <n>              Parallel compile jobs (default: auto-detect CPU threads)" -ForegroundColor Gray
+    Write-Host "  -CpuOnly, --cpu-only           Skip Vulkan checks/download and build CPU-only" -ForegroundColor Gray
+    Write-Host "  -Vulkan, --vulkan              Enable Vulkan build non-interactively (auto-downloads .vulkan-deps if missing)" -ForegroundColor Gray
     Write-Host "  -Package, --package            Create portable ZIP archive in dist\ after build" -ForegroundColor Gray
     Write-Host ""
     Write-Host "Examples:" -ForegroundColor Gray
     Write-Host "  .\build-win7.ps1" -ForegroundColor DarkGray
-    Write-Host "  .\build-win7.ps1 --toolchain-dir D:\Tools\mingw64-win7 --clean --package" -ForegroundColor DarkGray
-    Write-Host "  .\build-win7.ps1 -ToolchainDir D:\Tools\mingw64-win7 -Jobs 8 -Package" -ForegroundColor DarkGray
+    Write-Host "  .\build-win7.ps1 --vulkan --package" -ForegroundColor DarkGray
+    Write-Host "  .\build-win7.ps1 --cpu-only --clean --package" -ForegroundColor DarkGray
+    Write-Host "  .\build-win7.ps1 --toolchain-dir D:\Tools\mingw64-win7 -Jobs 8" -ForegroundColor DarkGray
     Write-Host ""
 }
 
@@ -86,12 +90,123 @@ function Normalize-FlagName([string]$token) {
     return ""
 }
 
+function Read-YesNoDefaultYes([string]$PromptText) {
+    Write-Host "$PromptText " -NoNewline -ForegroundColor Gray
+    $ans = Read-Host
+    if ([string]::IsNullOrWhiteSpace($ans)) {
+        return $true
+    }
+    $trimmed = $ans.Trim().ToLowerInvariant()
+    if ($trimmed -in @("y", "yes")) {
+        return $true
+    }
+    if ($trimmed -in @("n", "no")) {
+        return $false
+    }
+    return $false
+}
+
+function Test-VulkanPrefix([string]$PrefixDir, [switch]$SdkLayout) {
+    if ([string]::IsNullOrWhiteSpace($PrefixDir) -or -not (Test-Path -LiteralPath $PrefixDir -PathType Container)) {
+        return $null
+    }
+    if ($SdkLayout) {
+        $vkHeader  = Join-Path $PrefixDir "Include\vulkan\vulkan_core.h"
+        $glslcCand = Join-Path $PrefixDir "Bin\glslc.exe"
+        if ((Test-Path -LiteralPath $vkHeader -PathType Leaf) -and
+            (Test-Path -LiteralPath $glslcCand -PathType Leaf)) {
+            return @{ Prefix = $PrefixDir; Glslc = $glslcCand }
+        }
+        return $null
+    }
+    $vkHeader  = Join-Path $PrefixDir "include\vulkan\vulkan_core.h"
+    $spvHeader = Join-Path $PrefixDir "include\spirv\unified1\spirv.hpp"
+    $glslcCand = Join-Path $PrefixDir "bin\glslc.exe"
+    if ((Test-Path -LiteralPath $vkHeader -PathType Leaf) -and
+        (Test-Path -LiteralPath $spvHeader -PathType Leaf) -and
+        (Test-Path -LiteralPath $glslcCand -PathType Leaf)) {
+        return @{ Prefix = $PrefixDir; Glslc = $glslcCand }
+    }
+    return $null
+}
+
+function Install-PortableVulkanDeps([string]$CacheRoot, [string]$CmakeExe) {
+    $repoUrl = "https://repo.msys2.org/mingw/mingw64/"
+    $packages = @(
+        "mingw-w64-x86_64-vulkan-headers",
+        "mingw-w64-x86_64-spirv-headers",
+        "mingw-w64-x86_64-shaderc",
+        "mingw-w64-x86_64-glslang",
+        "mingw-w64-x86_64-spirv-tools"
+    )
+
+    if (Test-Path -LiteralPath $CacheRoot) {
+        Remove-Item -LiteralPath $CacheRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    New-Item -ItemType Directory -Path $CacheRoot -Force | Out-Null
+
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Write-Info "Fetching MSYS2 package index from $repoUrl..."
+        $indexResp = Invoke-WebRequest -Uri $repoUrl -UseBasicParsing -TimeoutSec 30
+        $html = $indexResp.Content
+
+        $dlDir = Join-Path $CacheRoot "_downloads"
+        New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
+
+        foreach ($pkg in $packages) {
+            $pattern = 'href="(' + [regex]::Escape($pkg) + '-(?:\d+~)?\d[^"]*\.pkg\.tar\.zst)"'
+            $matchesFound = [regex]::Matches($html, $pattern)
+            if ($matchesFound.Count -eq 0) {
+                throw "Package '$pkg' not found in MSYS2 repository listing."
+            }
+            $fileName = $matchesFound[$matchesFound.Count - 1].Groups[1].Value
+            $pkgUrl   = "$repoUrl$fileName"
+            $dstFile  = Join-Path $dlDir $fileName
+
+            Write-Info "Downloading $fileName..."
+            Invoke-WebRequest -Uri $pkgUrl -OutFile $dstFile -UseBasicParsing -TimeoutSec 120
+            if (-not (Test-Path -LiteralPath $dstFile -PathType Leaf) -or (Get-Item -LiteralPath $dstFile).Length -le 0) {
+                throw "Downloaded file '$fileName' is missing or empty."
+            }
+
+            Write-Info "Extracting $fileName..."
+            Push-Location $CacheRoot
+            try {
+                Invoke-NativeAllowStderr { & $CmakeExe -E tar xf $dstFile } | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Failed to extract '$fileName' (exit code $LASTEXITCODE)."
+                }
+            } finally {
+                Pop-Location
+            }
+        }
+
+        Remove-Item -LiteralPath $dlDir -Recurse -Force -ErrorAction SilentlyContinue
+
+        $prefixDir = Join-Path $CacheRoot "mingw64"
+        $verified = Test-VulkanPrefix $prefixDir
+        if (-not $verified) {
+            throw "Extracted Vulkan dependencies are incomplete (missing vulkan_core.h, spirv.hpp, or glslc.exe)."
+        }
+        return $verified
+    } catch {
+        Write-Warn "Vulkan dependency download/extraction error: $($_.Exception.Message)"
+        if (Test-Path -LiteralPath $CacheRoot) {
+            Remove-Item -LiteralPath $CacheRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        return $null
+    }
+}
+
 # Defaults
 $ToolchainDir = "C:\mingw64-win7"
 $BuildDir     = "build-win7"
 $Clean        = $false
 $Jobs         = 0
 $Package      = $false
+$CpuOnly      = $false
+$ForceVulkan  = $false
 
 # Parse $args directly so --help or unknown flags are never captured positionally
 $rawArgs = @($args)
@@ -154,6 +269,12 @@ for ($idx = 0; $idx -lt $rawArgs.Count; $idx++) {
             }
             $Jobs = $parsedJobs
         }
+        "cpuonly" {
+            $CpuOnly = $true
+        }
+        "vulkan" {
+            $ForceVulkan = $true
+        }
         "package" {
             $Package = $true
         }
@@ -163,9 +284,14 @@ for ($idx = 0; $idx -lt $rawArgs.Count; $idx++) {
     }
 }
 
-$RepoRoot      = $PSScriptRoot
-$ToolchainPath = $ToolchainDir.TrimEnd("\", "/")
-$ToolchainBin  = Join-Path $ToolchainPath "bin"
+if ($CpuOnly -and $ForceVulkan) {
+    Fail-Build "Cannot combine --cpu-only and --vulkan." "Specify only one backend mode, or omit both to choose interactively."
+}
+
+$RepoRoot       = $PSScriptRoot
+$ToolchainPath  = $ToolchainDir.TrimEnd("\", "/")
+$ToolchainBin   = Join-Path $ToolchainPath "bin"
+$VulkanCacheDir = Join-Path $RepoRoot ".vulkan-deps"
 
 if ([System.IO.Path]::IsPathRooted($BuildDir)) {
     $BuildPath = $BuildDir.TrimEnd("\", "/")
@@ -266,72 +392,80 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ninjaVerOut)) {
 }
 Write-Ok "Ninja     : $($ninjaVerOut.Trim()) ($($ninjaCmd.Source))"
 
-# 4. Optional Vulkan headers + glslc check (for ggml-vulkan.dll)
-$useVulkan = $false
+# 4. Vulkan backend detection & optional portable download (.vulkan-deps)
+$useVulkan    = $false
 $vulkanPrefix = ""
 $vulkanGlslc  = ""
+$isInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
 
-$candidatePrefixes = @(
-    (Join-Path $BuildPath "vulkan-deps\mingw64"),
-    (Join-Path $RepoRoot "build-win7\vulkan-deps\mingw64"),
-    (Join-Path $RepoRoot "vulkan-deps\mingw64")
-)
-
-foreach ($cand in $candidatePrefixes) {
-    $vkHeader = Join-Path $cand "include\vulkan\vulkan_core.h"
-    $spvHeader = Join-Path $cand "include\spirv\unified1\spirv.hpp"
-    $glslcCand = Join-Path $cand "bin\glslc.exe"
-    if ((Test-Path -LiteralPath $vkHeader -PathType Leaf) -and
-        (Test-Path -LiteralPath $spvHeader -PathType Leaf) -and
-        (Test-Path -LiteralPath $glslcCand -PathType Leaf)) {
-        $useVulkan = $true
-        $vulkanPrefix = $cand
-        $vulkanGlslc  = $glslcCand
-        break
-    }
-}
-
-if (-not $useVulkan -and $env:VULKAN_SDK) {
-    $vkHeader = Join-Path $env:VULKAN_SDK "Include\vulkan\vulkan_core.h"
-    $glslcCand = Join-Path $env:VULKAN_SDK "Bin\glslc.exe"
-    if ((Test-Path -LiteralPath $vkHeader -PathType Leaf) -and
-        (Test-Path -LiteralPath $glslcCand -PathType Leaf)) {
-        $useVulkan = $true
-        $vulkanPrefix = $env:VULKAN_SDK
-        $vulkanGlslc  = $glslcCand
-    }
-}
-
-if (-not $useVulkan) {
-    $glslcCmd = Get-Command "glslc.exe" -ErrorAction SilentlyContinue
-    $tcVkHeader = Join-Path $ToolchainPath "include\vulkan\vulkan_core.h"
-    if ($glslcCmd -and (Test-Path -LiteralPath $tcVkHeader -PathType Leaf)) {
-        $useVulkan = $true
-        $vulkanPrefix = $ToolchainPath
-        $vulkanGlslc  = $glslcCmd.Source
-    }
-}
-
-if ($useVulkan) {
-    $glslcDir = Split-Path -Parent $vulkanGlslc
-    $env:PATH = "$glslcDir;$env:PATH"
-    Write-Ok "Vulkan    : glslc + headers found ($vulkanGlslc) -> building ggml-vulkan.dll"
+if ($CpuOnly) {
+    Write-Info "Vulkan    : skipped (--cpu-only specified) -> building CPU-only (-DGGML_VULKAN=OFF)"
 } else {
-    Write-Warn "Vulkan headers / glslc.exe not found -> building CPU-only (-DGGML_VULKAN=OFF)"
-}
+    $foundVk = Test-VulkanPrefix (Join-Path $VulkanCacheDir "mingw64")
+    if (-not $foundVk -and $env:VULKAN_SDK) {
+        $foundVk = Test-VulkanPrefix $env:VULKAN_SDK -SdkLayout
+    }
+    if (-not $foundVk) {
+        $glslcCmd = Get-Command "glslc.exe" -ErrorAction SilentlyContinue
+        if ($glslcCmd) {
+            $glslcParent = Split-Path -Parent (Split-Path -Parent $glslcCmd.Source)
+            $foundVk = Test-VulkanPrefix $glslcParent
+            if (-not $foundVk) {
+                $foundVk = Test-VulkanPrefix $ToolchainPath
+                if ($foundVk) {
+                    $foundVk.Glslc = $glslcCmd.Source
+                }
+            }
+        }
+    }
 
-# 5. Optional -Clean before configuring
-if ($Clean -and (Test-Path -LiteralPath $BuildPath)) {
-    $cachedVkDeps = Join-Path $BuildPath "vulkan-deps"
-    if (Test-Path -LiteralPath $cachedVkDeps) {
-        Write-Info "Cleaning '$BuildPath' (preserving 'vulkan-deps')..."
-        Get-ChildItem -LiteralPath $BuildPath -Force | Where-Object { $_.Name -ne "vulkan-deps" } | ForEach-Object {
-            Remove-Item -LiteralPath $_.FullName -Recurse -Force
+    if ($foundVk) {
+        $wantVulkan = $true
+        if (-not $ForceVulkan -and $isInteractive) {
+            $wantVulkan = Read-YesNoDefaultYes "Build with Vulkan GPU support (ggml-vulkan.dll)? [Y/n]"
+        }
+        if ($wantVulkan) {
+            $useVulkan    = $true
+            $vulkanPrefix = $foundVk.Prefix
+            $vulkanGlslc  = $foundVk.Glslc
+        } else {
+            Write-Info "Vulkan    : disabled by user -> building CPU-only (-DGGML_VULKAN=OFF)"
         }
     } else {
-        Write-Info "Cleaning '$BuildPath'..."
-        Remove-Item -LiteralPath $BuildPath -Recurse -Force
+        $wantDownload = $false
+        if ($ForceVulkan) {
+            $wantDownload = $true
+        } elseif ($isInteractive) {
+            $wantDownload = Read-YesNoDefaultYes "Vulkan dependencies not found. Download portable Vulkan headers & glslc (~30 MB) to build ggml-vulkan.dll? [Y/n]"
+        } else {
+            Write-Warn "Vulkan dependencies not found (pass --vulkan to auto-download); building CPU-only (-DGGML_VULKAN=OFF)"
+        }
+
+        if ($wantDownload) {
+            $dlVk = Install-PortableVulkanDeps -CacheRoot $VulkanCacheDir -CmakeExe $cmakeCmd.Source
+            if ($dlVk) {
+                $useVulkan    = $true
+                $vulkanPrefix = $dlVk.Prefix
+                $vulkanGlslc  = $dlVk.Glslc
+            } else {
+                Write-Warn "Failed to fetch Vulkan dependencies, falling back to CPU-only build"
+            }
+        } elseif ($isInteractive) {
+            Write-Info "Vulkan    : skipped by user -> building CPU-only (-DGGML_VULKAN=OFF)"
+        }
     }
+
+    if ($useVulkan) {
+        $glslcDir = Split-Path -Parent $vulkanGlslc
+        $env:PATH = "$glslcDir;$env:PATH"
+        Write-Ok "Vulkan    : glslc + headers found ($vulkanGlslc) -> building ggml-vulkan.dll"
+    }
+}
+
+# 5. Optional -Clean before configuring (.vulkan-deps lives at repo root now, unaffected by -Clean)
+if ($Clean -and (Test-Path -LiteralPath $BuildPath)) {
+    Write-Info "Cleaning '$BuildPath'..."
+    Remove-Item -LiteralPath $BuildPath -Recurse -Force
 }
 
 Write-Host ""
@@ -405,7 +539,7 @@ if ($Package) {
     Write-Host ""
     $cmakeListsPath = Join-Path $RepoRoot "CMakeLists.txt"
     $retroVer   = "0.1"
-    $retroBuild = "14"
+    $retroBuild = "15"
     if (Test-Path -LiteralPath $cmakeListsPath -PathType Leaf) {
         $cmakeTxt = Get-Content -LiteralPath $cmakeListsPath -Raw
         if ($cmakeTxt -match 'set\s*\(\s*RETRO_VERSION\s+"([^"]+)"\s*\)') {
@@ -437,17 +571,7 @@ if ($Package) {
         $_.Name -in @("retro.exe", "retro-server.exe") -or $_.Extension -ieq ".dll"
     } | Sort-Object Name)
 
-    $docFiles = @()
-    foreach ($rootFile in @("LICENSE", "README.md")) {
-        $p = Join-Path $RepoRoot $rootFile
-        if (Test-Path -LiteralPath $p -PathType Leaf) {
-            $docFiles += Get-Item -LiteralPath $p
-        } else {
-            Write-Warn "Root file '$rootFile' not found; skipping from release archive."
-        }
-    }
-
-    Write-Info "Packaging portable release '$zipName' ($($runtimeFiles.Count) runtime binaries/DLLs + docs + empty models/)..."
+    Write-Info "Packaging portable release '$zipName' ($($runtimeFiles.Count) runtime binaries/DLLs + empty models/)..."
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -462,11 +586,7 @@ if ($Package) {
             [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zipArchive, $f.FullName, $f.Name, $compLevel)
             $entryCount++
         }
-        foreach ($d in $docFiles) {
-            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zipArchive, $d.FullName, $d.Name, $compLevel)
-            $entryCount++
-        }
-        # Explicit empty models/ directory entry
+        # Explicit empty models/ directory entry (clean archive: binaries/DLLs + models/ only)
         [void]$zipArchive.CreateEntry("models/")
         $entryCount++
     } finally {

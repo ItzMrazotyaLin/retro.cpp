@@ -3,7 +3,7 @@
 <div align="center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?labelColor=%232e34b0&color=%23565cd1)](LICENSE)
-![Static Badge](https://img.shields.io/badge/version-v0.1_build_14-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
+![Static Badge](https://img.shields.io/badge/version-v0.1_build_15-blue?logo=github&labelColor=%232e34b0&color=%23565cd1)
 ![GitHub last commit](https://img.shields.io/github/last-commit/ItzMrazotyaLin/retro.cpp?display_timestamp=committer&label=Last%20commit&labelColor=2e34b0&color=565cd1)
 
 </div>
@@ -51,7 +51,7 @@ retro-server.exe -m models\model.gguf -np 1 -c 4096 -t 4
 
 - [CLI Guide (`docs/cli.md`)](docs/cli.md) — `retro.exe` TUI features, complete `[CORE]` / `[EXTRA]` flags table, interactive chat commands, and examples.
 - [Server & API Guide (`docs/server.md`)](docs/server.md) — `retro-server.exe` operating modes, server flags, and full REST API reference (`GET /`, `/health`, `/v1/models`, `POST /api/models/load`, `POST /api/models/unload`, `POST /v1/chat/completions`).
-- [Windows 7 Build Guide (`docs/build.md`)](docs/build.md) — `.\build-win7.ps1` script options (`--help`, `--toolchain-dir`, `--clean`, `--package`), MinGW-w64 MSVCRT toolchain checks, and portable Vulkan setup.
+- [Windows 7 Build Guide (`docs/build.md`)](docs/build.md) — `.\build-win7.ps1` script options (`--vulkan`, `--cpu-only`, `--package`), auto-cached `.vulkan-deps`, MinGW-w64 MSVCRT checks, and PE import verification.
 
 ---
 

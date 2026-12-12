@@ -10,11 +10,11 @@
 2. **CMake** `>= 3.21` in `PATH`.
 3. **Ninja** build tool in `PATH`.
 4. **Portable Vulkan Build Dependencies** (for `ggml-vulkan.dll`, no system Vulkan SDK installer required):
-   - Placed under `build-win7\vulkan-deps\mingw64\`:
+   - Cached automatically into `<repo_root>\.vulkan-deps\mingw64\` by `build-win7.ps1` (if not already found via `VULKAN_SDK` or `PATH`), surviving `-Clean` builds:
      - `include\vulkan\` (`Vulkan-Headers`)
      - `include\spirv\` (`SPIRV-Headers`)
      - `share\cmake\VulkanHeaders\` and `share\cmake\SPIRV-Headers\`
-     - `bin\glslc.exe` (and supporting `shaderc` / `glslang` / `spirv-tools` DLLs if dynamically linked during build-time shader compilation)
+     - `bin\glslc.exe` (and supporting `shaderc` / `glslang` / `spirv-tools` DLLs)
 
 ---
 
@@ -49,27 +49,32 @@ Run [`build-win7.ps1`](../build-win7.ps1) from the repository root. Both PowerSh
 .\build-win7.ps1 -ToolchainDir "D:\Tools\mingw64-win7" -Clean
 .\build-win7.ps1 --toolchain-dir "D:\Tools\mingw64-win7" --clean
 
-# Build and create a portable release ZIP in dist\
-.\build-win7.ps1 --package
+# Build non-interactively with Vulkan (auto-downloads .vulkan-deps if missing) and package ZIP
+.\build-win7.ps1 --vulkan --package
+
+# Force CPU-only build (skip Vulkan checks and downloads)
+.\build-win7.ps1 --cpu-only --clean
 ```
 
 Supported flags:
 - `-h`, `-help`, `--help` — Print build script usage and exit.
 - `-ToolchainDir`, `--toolchain-dir <path>` (alias `-MinGWDir`, `--mingw-dir`) — Path to MinGW-w64 MSVCRT root (default: `C:\mingw64-win7`).
 - `-BuildDir`, `--build-dir <path>` — Output CMake build directory (default: `build-win7`).
-- `-Clean`, `--clean` — Clean `BuildDir` before configuring (preserves cached `vulkan-deps` inside `BuildDir`).
+- `-Clean`, `--clean` — Clean `BuildDir` before configuring (`.vulkan-deps\` at repository root is preserved).
 - `-Jobs`, `--jobs <n>` — Parallel compile jobs (default: logical CPU core count).
-- `-Package`, `--package` — Package `dist\retro.cpp-v<ver>-build<build>-win7-x64.zip` containing `retro.exe`, `retro-server.exe`, all runtime `.dll` modules (`ggml-*.dll`, `libllama*.dll`, `libmtmd.dll`), `LICENSE`, `README.md`, and an empty `models\` folder.
+- `-CpuOnly`, `--cpu-only` — Skip Vulkan discovery/downloading and build CPU-only (`-DGGML_VULKAN=OFF`).
+- `-Vulkan`, `--vulkan` — Enable Vulkan non-interactively, automatically downloading portable `vulkan-headers`, `spirv-headers`, `shaderc` (`glslc.exe`), `glslang`, and `spirv-tools` into `.vulkan-deps\` if absent.
+- `-Package`, `--package` — Package `dist\retro.cpp-v<ver>-build<build>-win7-x64.zip` containing strictly `retro.exe`, `retro-server.exe`, all compiled runtime `.dll` modules (`ggml-*.dll`, `libllama*.dll`, `libmtmd.dll`), and an empty `models\` folder.
 
 `build-win7.ps1` performs preflight checks before compiling:
 - Verifies that `gcc.exe`, `g++.exe`, and `windres.exe` exist inside `<ToolchainDir>\bin`, target `x86_64-w64-mingw32`, and use the **MSVCRT** runtime (fails immediately with a clear error if a UCRT toolchain is detected).
 - Verifies **CMake** (`>= 3.21`) and **Ninja** availability.
-- Checks for portable Vulkan headers / `glslc.exe` (or `VULKAN_SDK`) and automatically falls back to CPU-only (`-DGGML_VULKAN=OFF`) with a warning if Vulkan build tools are absent.
+- Checks for Vulkan headers / `glslc.exe` in `.vulkan-deps\`, `VULKAN_SDK`, or `PATH` (unless `--cpu-only` is set). If missing, prompts `[Y/n]` to download them into `.vulkan-deps\` (or auto-downloads when `--vulkan` is passed); if download/extraction fails, `.vulkan-deps\` is deleted cleanly and the build falls back to CPU-only (`-DGGML_VULKAN=OFF`).
 
 ### Option 2: Manual CMake Commands
 
 ```bat
-set PATH=C:\mingw64-win7\bin;%CD%\build-win7\vulkan-deps\mingw64\bin;%PATH%
+set PATH=C:\mingw64-win7\bin;%CD%\.vulkan-deps\mingw64\bin;%PATH%
 cmake --preset win7-mingw64-release
 cmake --build build-win7 --target retro retro-server ggml-vulkan -j
 ```
