@@ -46,6 +46,7 @@
 /build*
 /build-win7/
 !/build-win7.ps1
+/dist/
 /release
 /debug
 /libllama.so

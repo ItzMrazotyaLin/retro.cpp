@@ -36,18 +36,30 @@ The preset [`win7-mingw64-release`](../CMakePresets.json) configures the entire 
 
 ### Option 1: PowerShell Build Script (Recommended)
 
-Run [`build-win7.ps1`](../build-win7.ps1) from the repository root:
+Run [`build-win7.ps1`](../build-win7.ps1) from the repository root. Both PowerShell single-dash (`-Flag`) and GNU/POSIX double-dash (`--flag`) parameter styles are supported case-insensitively:
 
 ```powershell
+# Show script help and all supported flags
+.\build-win7.ps1 --help
+
 # Default build (C:\mingw64-win7 -> build-win7\)
 .\build-win7.ps1
 
 # Custom MinGW-w64 MSVCRT toolchain path and clean rebuild
 .\build-win7.ps1 -ToolchainDir "D:\Tools\mingw64-win7" -Clean
+.\build-win7.ps1 --toolchain-dir "D:\Tools\mingw64-win7" --clean
 
-# Custom build directory and parallel job count
-.\build-win7.ps1 -BuildDir "out\win7" -Jobs 8
+# Build and create a portable release ZIP in dist\
+.\build-win7.ps1 --package
 ```
+
+Supported flags:
+- `-h`, `-help`, `--help` — Print build script usage and exit.
+- `-ToolchainDir`, `--toolchain-dir <path>` (alias `-MinGWDir`, `--mingw-dir`) — Path to MinGW-w64 MSVCRT root (default: `C:\mingw64-win7`).
+- `-BuildDir`, `--build-dir <path>` — Output CMake build directory (default: `build-win7`).
+- `-Clean`, `--clean` — Clean `BuildDir` before configuring (preserves cached `vulkan-deps` inside `BuildDir`).
+- `-Jobs`, `--jobs <n>` — Parallel compile jobs (default: logical CPU core count).
+- `-Package`, `--package` — Package `dist\retro.cpp-v<ver>-build<build>-win7-x64.zip` containing `retro.exe`, `retro-server.exe`, all runtime `.dll` modules (`ggml-*.dll`, `libllama*.dll`, `libmtmd.dll`), `LICENSE`, `README.md`, and an empty `models\` folder.
 
 `build-win7.ps1` performs preflight checks before compiling:
 - Verifies that `gcc.exe`, `g++.exe`, and `windres.exe` exist inside `<ToolchainDir>\bin`, target `x86_64-w64-mingw32`, and use the **MSVCRT** runtime (fails immediately with a clear error if a UCRT toolchain is detected).
