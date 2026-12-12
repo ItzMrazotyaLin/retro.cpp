@@ -489,8 +489,7 @@ if ($useVulkan) {
     )
 } else {
     $cmakeConfigureArgs += @(
-        "-DGGML_VULKAN=OFF",
-        "-DGGML_VULKAN_DYNAMIC_LOAD=OFF"
+        "-DGGML_VULKAN=OFF"
     )
 }
 

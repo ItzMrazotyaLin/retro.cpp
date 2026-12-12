@@ -4,12 +4,13 @@
 
 ## Prerequisites
 
-1. **MinGW-w64 (MSVCRT, x86_64, POSIX threads, SEH)** installed at `C:\mingw64-win7\bin`:
+See [Build Dependencies (`deps.md`)](deps.md) for download links and exact WinLibs toolchain details.
+
+1. **MinGW-w64 (MSVCRT, x86_64, POSIX threads, SEH)** (WinLibs GCC 16.2.0 + MinGW-w64 14.0.0) installed at `C:\mingw64-win7\bin`:
    - `gcc.exe`, `g++.exe`, `windres.exe`
    - Must link against `msvcrt.dll` (not `ucrtbase.dll` / `api-ms-win-crt-*`).
-2. **CMake** `>= 3.21` in `PATH`.
-3. **Ninja** build tool in `PATH`.
-4. **Portable Vulkan Build Dependencies** (for `ggml-vulkan.dll`, no system Vulkan SDK installer required):
+2. **CMake** `>= 3.21` and **Ninja** (bundled inside the WinLibs archive or available in `PATH`).
+3. **Portable Vulkan Build Dependencies** (optional, for `ggml-vulkan.dll` — no system Vulkan SDK installer required):
    - Cached automatically into `<repo_root>\.vulkan-deps\mingw64\` by `build-win7.ps1` (if not already found via `VULKAN_SDK` or `PATH`), surviving `-Clean` builds:
      - `include\vulkan\` (`Vulkan-Headers`)
      - `include\spirv\` (`SPIRV-Headers`)
@@ -75,7 +76,7 @@ Supported flags:
 
 ```bat
 set PATH=C:\mingw64-win7\bin;%CD%\.vulkan-deps\mingw64\bin;%PATH%
-cmake --preset win7-mingw64-release
+cmake --preset win7-mingw64-release -DGGML_VULKAN=ON -DGGML_VULKAN_DYNAMIC_LOAD=ON -DCMAKE_PREFIX_PATH=%CD%\.vulkan-deps\mingw64
 cmake --build build-win7 --target retro retro-server ggml-vulkan -j
 ```
 
